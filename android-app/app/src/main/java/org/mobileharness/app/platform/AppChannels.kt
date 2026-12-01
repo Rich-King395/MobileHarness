@@ -1,12 +1,14 @@
 package org.mobileharness.app.platform
 
-/** Both channels are control/configuration surfaces, never GUI automation targets. */
+/** App channels are control/configuration surfaces, never GUI automation targets. */
 object AppChannels {
     const val DEVELOPMENT_PACKAGE = "org.mobileharness.app"
     const val RELEASE_PACKAGE = "org.mobileharness.app.release"
+    const val DEPLOYMENT_PACKAGE = "org.mobileharness.app.deployment"
+    const val PUBLIC_DEPLOYMENT_PACKAGE = "org.mobileharness.app.deployment.public"
     const val ACCESSIBILITY_SERVICE_CLASS = "org.mobileharness.app.platform.HarnessAccessibilityService"
 
-    private val packages = setOf(DEVELOPMENT_PACKAGE, RELEASE_PACKAGE)
+    private val packages = setOf(DEVELOPMENT_PACKAGE, RELEASE_PACKAGE, DEPLOYMENT_PACKAGE, PUBLIC_DEPLOYMENT_PACKAGE)
 
     fun isHarnessPackage(packageName: String?): Boolean = packageName in packages
 

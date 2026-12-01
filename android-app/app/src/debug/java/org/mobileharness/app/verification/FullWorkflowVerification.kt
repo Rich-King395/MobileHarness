@@ -236,8 +236,8 @@ class FullWorkflowVerification(context: Context) {
                 callUpdate(report, activeRole, activeIndex, diagnostic.safeFields())
             }
         }
-        override fun preflightGui(context: GuiContext) = real.preflightGui(context)
-        override fun preflightPlanner(context: PlannerContext) = real.preflightPlanner(context)
+        override suspend fun prepareGui(context: GuiContext) = real.prepareGui(context)
+        override suspend fun preparePlanner(context: PlannerContext) = real.preparePlanner(context)
         override suspend fun gui(context: GuiContext): GuiReply {
             val index = ordinal.incrementAndGet()
             activeRole = "GUI"; activeIndex = index

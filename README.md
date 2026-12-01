@@ -4,54 +4,68 @@
 
 [![Android CI](https://github.com/Rich-King395/MobileHarness/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Rich-King395/MobileHarness/actions/workflows/android-ci.yml)
 
-让 GUI Agent 在 Android 手机上执行任务，并在需要时由你接管、操作和归还控制权。
+让 GUI Agent 在 Android 手机上执行任务。需要时接管手机，手动操作后归还控制权，由 Agent 继续完成任务。
 
-首个公开测试版：`0.10.0-beta.1` · [下载正式签名 APK](https://github.com/Rich-King395/MobileHarness/releases/download/v0.10.0-beta.1/MobileHarness-0.10.0-beta.1-release.apk) · [发布说明与校验文件](https://github.com/Rich-King395/MobileHarness/releases/tag/v0.10.0-beta.1)。开发版：`0.10.0-dev`。许可证：[Apache-2.0](LICENSE)。
+模型通过远程 API 推理；完成安装和授权后，日常使用无需连接电脑。
+
+## 📥 下载
+
+| 版本 | 用途 | 下载 |
+| --- | --- | --- |
+| **普通版 · 推荐** | 日常任务、人机协作、Harness ON／OFF | [下载 APK](https://github.com/Rich-King395/MobileHarness/releases/download/v0.11.0-beta.1/MobileHarness-0.11.0-beta.1-release.apk) |
+| 部署测量版 | 正常任务流程及手机端开销测量 | [下载 APK](https://github.com/Rich-King395/MobileHarness/releases/download/v0.11.0-beta.1/MobileHarness-0.11.0-beta.1-deployment.apk) |
+
+[发布说明与 SHA-256 校验文件](https://github.com/Rich-King395/MobileHarness/releases/tag/v0.11.0-beta.1)
+
+要求 **Android 11 或更新版本、ARM64 设备**。已有实机部署经验覆盖 Pixel 4、Galaxy S10、Redmi Note 13 和 Huawei nova 8 Pro；其他设备的权限与后台管理方式可能不同。
+
+两版可并存，配置和记录各自独立；同一时间只开启正在使用版本的无障碍服务。公开测量版使用独立安装身份，保留原有本地实验版。
 
 ## ✨ 主要功能
 
-- **手机独立运行**：安装和授权后即可使用；模型通过远程服务推理，日常运行不依赖电脑。
-- **自由下达任务**：Agent 根据任务打开授权范围内的 App，无需每次指定初始 App。
-- **随时主动接管**：通过贴边悬浮入口接管、归还或中止任务，通知栏提供备用入口。
-- **可选 Harness**：归还后由 Planner 辅助判断剩余工作；关闭时，Agent 根据原任务与自身历史继续。
-- **多模型配置**：保存多份命名配置，分别选择 GUI Agent 和 Planner 使用的服务与模型。
-- **本地实验记录**：查看原任务、使用步数、Planner 调用和用户评价，筛选汇总并导出分析 CSV。
+- **自由下达任务**：Agent 根据任务操作已授权的 App。
+- **主动接管与归还**：通过贴边悬浮入口或通知控制任务。
+- **可选 Harness**：开启后，Planner 在归还时辅助判断剩余工作；关闭时，Agent 使用原任务及自身历史继续。
+- **独立模型配置**：保存多份配置，分别选择 GUI Agent 和 Planner。
+- **本地任务记录**：查看任务、步数、Planner 调用与结束情况，并补充完成评价。
 - **中英双语界面**。
 
 ## 🚀 开始使用
 
-1. **安装与授权**：下载 APK，按 Android 提示允许当前安装来源；打开 App 后手动开启 MobileHarness 无障碍服务，并允许通知。若系统提示“受限设置”，参考[发布说明](https://github.com/Rich-King395/MobileHarness/releases/tag/v0.10.0-beta.1)。
-2. **配置模型**：在“模型”页添加名称、HTTPS 服务地址、模型名称和你自己的 API Key，分别选择 GUI Agent 与 Planner 的配置。
-3. **选择授权范围**：首次在任务页选择允许 Agent 操作的 App；后续任务复用该范围，需要时再调整。
-4. **下达任务**：输入目标，选择是否开启 Harness 和步数额度，确认必要截图将发送至所配置的远端服务后开始。默认 GUI 额度为 30 步。
-5. **接管与归还**：展开悬浮入口并点击接管，等待状态从“暂停中”变为“人工”后操作手机；完成后点击归还。需要结束时点击中止。
+1. 安装普通版，打开 App，按提示开启无障碍服务并允许通知。若 Android 提示“受限设置”，在系统的应用信息页面允许受限设置后重试。
+2. 在“模型”页新增配置，填写服务地址、准确模型名称和自己的 API Key，再分别选择 GUI Agent 与 Planner。
+3. 选择允许 Agent 操作的 App。
+4. 输入任务，选择 Harness 开关与步数额度，确认截图远传提示后开始。
 
-首期每个任务支持 **一次有效接管与归还**。人工操作不消耗或重置 GUI 额度；Planner 调用单独记录。
+服务需兼容当前 Chat Completions、图片输入及动作工具协议；名称相同不代表不同服务商的接口完全兼容。默认 GUI 额度为 30 步，Planner 调用单独计数。
 
-正式版与开发版可以同时安装，配置和记录分别保存。使用时只开启其中一个版本的无障碍服务；首次使用正式版需单独配置。
+## 🤝 接管与归还
 
-## 📱 设备与模型
+展开悬浮入口并点击接管。等待状态变为“人工控制”后操作手机；完成后点击归还，Agent 将获取新画面并继续。点击中止可结束任务。
 
-| 项目 | 当前范围 |
-| --- | --- |
-| Android | 最低 Android 11；主要实测 Google Pixel 4 / Android 13，其他设备仍待验证 |
-| 推理 | 使用你配置的远端服务，安装包不附带模型服务或 API Key |
-| 模型适配 | 当前主要验证 Qwen 3.8 MAX；其他模型需满足现有接口和动作协议要求 |
+- 每个任务支持一次有效接管与归还。
+- 人工操作不消耗或重置 GUI 额度。
+- 模型表示完成不等于任务成功，请检查最终结果。
 
-将配置命名为 GPT 或 Claude，不代表已支持它们的原生 API。GUI Agent 与 Planner 可以使用同一份配置，也可以分别选择。
+## 📊 部署测量版
 
-## 📊 记录与结果
+在任务页点击 **“测量”**，选择采集模式并设置本次测量，再按正常方式启动任务。完成后回到测量页查看状态并导出 JSON。
 
-- 在“记录”页查看任务、GUI 用量、Planner 调用、结束原因和用户完成评价。
-- 可为历史任务补充或修改评价，按 Harness 开关与评价筛选，并查看描述性汇总。
-- 导出的分析 CSV 包含用量、评价、耗时及调用统计；不含任务原文、API Key、截图或人工操作轨迹。
+支持 CPU、运行内存、本地处理时延和接管响应测量；普通版不启用部署采集器。[测量版使用指南](docs/MEASUREMENT_GUIDE.md)
 
-模型表示结束与任务真正完成分别记录；用户评价也不是独立成功核验。不同任务的汇总不能直接证明 Harness 的效果。
+## 🔒 数据与授权
 
-## 🔒 数据边界
+- 执行任务时，任务内容和必要截图会发送到你配置的远程模型服务。
+- 人工控制期间不采集画面或操作轨迹；归还后重新观察。
+- 截图仅临时用于当前推理，不保留截图历史。
+- 请只授权允许操作的 App 和数据；远程数据处理以服务商政策为准。
 
-- API Key 仅在本机加密保存，不随安装包提供，也不进入普通日志或导出文件。
-- 原任务在本机加密保存，便于回看；执行任务时，任务内容和必要截图会发送至你配置的模型服务。
-- 截图仅按当前 GUI Agent／Planner 的需要在内存中暂存，不保留截图历史、不长期保存。
-- 人工控制期间不采集画面或操作轨迹；归还后重新获取当前画面。
-- 远端服务的数据保留与使用方式以服务商政策为准。请仅操作本人获授权的设备、App 和数据。
+## ❓ 遇到问题
+
+请求失败时，先检查网络、服务地址、API Key、模型名称及两个角色所选配置。无障碍断开时，在系统设置中重新检查服务状态和后台限制。
+
+可通过 [GitHub Issues](https://github.com/Rich-King395/MobileHarness/issues) 反馈，附上版本、手机型号和错误码；请勿提交凭据、私人任务内容或敏感截图。
+
+## 📄 许可
+
+[Apache-2.0](LICENSE)。第三方组件保留各自许可证，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

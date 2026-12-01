@@ -58,7 +58,11 @@ class PromptIntegrityCiTests(unittest.TestCase):
         self.assertEqual("PASS", result["status"])
         self.assertEqual(3, result["frozen_manifests"])
         self.assertEqual(59, result["frozen_references"])
-        self.assertEqual(32, result["runtime_prompt_assets"])
+        self.assertEqual(35, result["runtime_prompt_assets"])
+
+    def test_changed_flash_adapter_prompt_is_rejected(self):
+        (self.root / next(iter(TOOL.BASELINE.ADAPTER_ASSETS))).write_bytes(b"changed adapter")
+        self.fails("ADAPTER_PROMPT_CHANGED", TOOL.verify, self.root)
 
     def test_modified_manifest_is_rejected_before_new_references_are_followed(self):
         manifest = self.root / "prompts/v1.2.0/manifest.json"

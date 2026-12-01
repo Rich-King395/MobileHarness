@@ -41,7 +41,9 @@ class DebugAutoStartVerificationActivity : Activity() {
         })
         started = SystemClock.elapsedRealtime()
         write(AutoStartVerification.Result("RUNNING", "PENDING", emptyMap(), 0, 0))
-        job = scope.launch(Dispatchers.Default) { write(AutoStartVerification(applicationContext).run()) }
+        job = scope.launch(Dispatchers.Default) {
+            write(AutoStartVerification(applicationContext, intent.getBooleanExtra("home_navigation_only", false)).run())
+        }
     }
     private fun write(result: AutoStartVerification.Result) {
         val json = JSONObject().put("schema_version", "1.0.0").put("app_version", BuildConfig.VERSION_NAME)

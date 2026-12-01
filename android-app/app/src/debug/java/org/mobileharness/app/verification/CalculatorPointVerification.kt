@@ -109,7 +109,7 @@ class CalculatorPointVerification(context: Context) {
                     try {
                         val request = GuiContext(options, Phase.ORIGINAL, frame = frame)
                         requireCalculator(service, controls)
-                        model.preflightGui(request)
+                        model.prepareGui(request)
                         currentCoroutineContext().ensureActive()
                         requireCalculator(service, controls)
                         controls.markAttempt()

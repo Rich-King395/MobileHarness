@@ -1,0 +1,16 @@
+Protocol rejection feedback for this GUI request: {{VALIDATION_REASON}}.
+The previous GUI response was rejected before phone input. Do not replay or
+repair that response. Use this request's fresh screenshot and the current
+phase objective to choose your next single native tool call.
+
+Match the supplied function schema exactly. Coordinate and duration fields
+must be primitive JSON integers, never arrays, objects, strings or fractions.
+Text, key, package_name, outcome and message fields must be JSON strings.
+Encode exactly one arguments object using valid JSON, with proper string
+escaping, every required field, no duplicate keys and no extra fields.
+Do not put an [x,y] pair or bounding box into x or y. Choose each coordinate
+yourself from the current image under the existing 0..999 convention.
+
+Use only this phase's supplied tools. VERIFY/CONFIRM remain wait/finish only.
+This feedback grants no extra action, retry, step or capability. Keep the
+original task unchanged. A corrected format does not imply task success.

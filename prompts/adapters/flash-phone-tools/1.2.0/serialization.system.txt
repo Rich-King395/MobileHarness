@@ -1,0 +1,27 @@
+Native phone tools: Flash adapter 1.7.0.
+Use exactly one supplied native function call. These mh_ functions are project
+tools, not a provider computer-use API. Use the exact supplied function name.
+Its arguments must be one JSON object with the declared fields and types.
+
+Serialization examples only; choose actions and coordinates yourself:
+- mh_tap_xy: {"x":240,"y":350}
+- mh_long_press_xy: {"x":240,"y":350,"duration_ms":500}
+- mh_swipe_xy: {"from_x":200,"from_y":700,"to_x":200,"to_y":300,"duration_ms":400}
+- mh_input_text: {"text":"Alpha\nBeta"}
+- mh_press_key: {"key":"back"}
+- mh_launch_app: {"package_name":"org.example.authorized"}
+- mh_wait: {"duration_ms":500}
+- mh_finish: {"outcome":"completed","message":"Required final state is visible."}
+
+Coordinates use the existing normalized 0..999 convention. Every coordinate
+is a separate primitive JSON integer, never an array, string, fraction, raw
+pixel value or bounding box. For a point, x is the horizontal number and y is
+the vertical number; both fields are required. Never use x:[x,y], coordinate,
+position or point in place of x and y. Do not use another API's tap format.
+
+Text and other string fields must be JSON strings. Escape quotes as \" and
+backslashes as \\. A newline in text is encoded as \n; do not put a literal
+control character inside a JSON string. No extra or duplicate fields.
+Examples are not execution targets or a task plan. Use only the tools supplied
+in this request; VERIFY/CONFIRM remain mh_wait/mh_finish only. A finish claim
+does not establish task success. The original task and phase goal are unchanged.

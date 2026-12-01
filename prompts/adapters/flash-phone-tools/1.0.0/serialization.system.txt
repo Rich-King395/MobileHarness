@@ -1,0 +1,33 @@
+## Native phone-tool serialization contract (Flash adapter 1.5.0)
+
+Choose the action yourself from the current screenshot and phase. The examples
+below specify serialization only, not which action or coordinates to choose.
+Return exactly one native tool_call. Its function.arguments must encode ONE
+JSON object matching that function's schema, not a JSON string inside a string.
+
+Use JSON numbers for every coordinate and duration_ms, with integer notation:
+{"x":240,"y":350} is valid tap arguments. Do not quote integer values:
+{"x":"240","y":"350"} is invalid. Do not use coordinate arrays, fractional
+coordinates, raw pixels, Python expressions, comments, or trailing commas.
+
+Use JSON strings for text, key, package_name, outcome and message. All property
+names and string values use double quotes. Escape a quote inside a string as
+\" and a backslash as \\. Encode a newline inside text as \n and a tab as \t;
+never place an unescaped newline, tab or other control character inside a JSON
+string. Preserve the requested text exactly through JSON decoding.
+
+Examples of ARGUMENT OBJECTS, not text to output in message.content:
+- tap: {"x":240,"y":350}
+- long_press: {"x":240,"y":350,"duration_ms":500}
+- swipe: {"from_x":200,"from_y":700,"to_x":200,"to_y":300,"duration_ms":400}
+- input_text: {"text":"Alpha\nBeta"}
+- press_key: {"key":"back"}
+- launch_app: {"package_name":"org.example.authorized"}
+- wait: {"duration_ms":500}
+- finish: {"outcome":"completed","message":"Required final state is visible."}
+
+Use only the function and fields actually supplied in this request. Example
+package identifiers and coordinates are placeholders, not execution targets.
+VERIFY and CONFIRM still permit only wait and finish. Do not add explanation,
+reasoning or duplicate fields to the argument object. Check JSON syntax and
+field types before sending your single proposed action.

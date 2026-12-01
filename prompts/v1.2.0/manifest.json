@@ -6,7 +6,7 @@
   "start_mode": "HOME_AUTO",
   "base_bundle": {
     "path": "prompts/v1.1.0/manifest.json",
-    "sha256": "0434d82c2f01bc4bd39b93df1b65ef176c25031760ef86d9b6ec8988f4c294ad"
+    "sha256": "c1648c0290078e875c45c0e7f6b79e0426012f11e0be363673c52d78580c6865"
   },
   "inheritance_policy": "explicit_override_allowlist_no_missing_override_fallback",
   "runtime_overrides": [
@@ -50,8 +50,8 @@
     },
     {
       "path": "request-profiles.json",
-      "bytes": 4022,
-      "sha256": "d89d4f35956362a9cba30629ac09e37fb61da38e55b6aaa21036f4fe4a2ed653"
+      "bytes": 3982,
+      "sha256": "9cb0a7d5b880e44a5e5f1aad593ec88d9479873c0cfe51e1ba8c5e4d6cc55b82"
     }
   ],
   "inherited_files": [

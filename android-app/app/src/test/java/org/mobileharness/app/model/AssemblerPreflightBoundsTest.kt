@@ -1,5 +1,8 @@
 package org.mobileharness.app.model
 
+import org.mobileharness.app.diagnostic.preflightGui
+import org.mobileharness.app.diagnostic.preflightPlanner
+
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -138,6 +141,7 @@ class AssemblerPreflightBoundsTest {
         fun options() = SessionOptions("BP03_SYNTHETIC_TASK", "org.synthetic.home", setOf("org.synthetic.fixture"), true, 30,
             ModelProfile(baseUrl = "https://gui.example/v1", model = "synthetic-gui", apiKey = "bp03-synthetic-key"),
             ModelProfile(baseUrl = "https://planner.example/v1", model = "synthetic-planner", apiKey = "bp03-synthetic-key"),
+
             startMode = StartMode.HOME_AUTO, homePackage = "org.synthetic.home", authorizedAppLabels = mapOf("org.synthetic.fixture" to "Synthetic fixture"))
         fun gui(frame: ScreenFrame) = GuiContext(options(), Phase.ORIGINAL, frame = frame)
         fun planner(frame: ScreenFrame) = PlannerContext(options(), 1, emptyList(), listOf(frame), frame.id, null)

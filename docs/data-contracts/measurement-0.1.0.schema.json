@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mobileharness:data-contracts:measurement:0.1.0",
+  "title": "MobileHarness isolated synthetic measurement sample v0.1.0",
+  "description": "Closed, content-free sample returned by the measurement-only Receiver with status OK. This contract is separate from ordinary task events and analysis CSV. Receiver rejection responses are not samples. No task text, pictures, hashes of pictures, API keys, endpoints, model payloads, coordinates, device identifiers, process identities or absolute clocks are allowed. The checksum is a fixed synthetic workload result, never a digest of user content.",
+  "$comment": "tools/measure_synthetic.py additionally accepts only zero dropped/incomplete/errors and COMPLETE records, then checks sequential sequence numbers, monotonic offsets, duration arithmetic, case-specific stages and the handler/gate/manual/return chain. JSON Schema alone does not establish those cross-record/arithmetic facts or measurement quality. timestamp_resolution_ns remains null because nanosecond units do not prove clock resolution.",
+  "type": "object",
+  "properties": {
+    "measurement_version": { "type": "string", "const": "0.1.0" },
+    "status": { "type": "string", "const": "OK" },
+    "case_id": { "type": "string", "enum": ["MARKER_PAIR", "REQUEST_ASSEMBLY", "CONTROL_HANDOFF"] },
+    "mode": { "type": "string", "enum": ["BARE", "OFF", "RECORD", "TRACE"] },
+    "build_type": { "type": "string", "const": "measurement" },
+    "debuggable": { "type": "boolean", "const": false },
+    "clock_domain": { "type": "string", "const": "MONOTONIC_RELATIVE" },
+    "timestamp_resolution_ns": { "type": "null" },
+    "iterations": { "type": "integer", "minimum": 1, "maximum": 256 },
+    "wall_duration_ns": { "$ref": "#/$defs/nonnegativeInt64" },
+    "checksum": {
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807,
+      "description": "Exactly the integer assigned to this closed synthetic case below; not an image, task or response checksum."
+    },
+    "trace_enabled": { "type": "boolean" },
+    "records": {
+      "type": "array",
+      "maxItems": 512,
+      "items": { "$ref": "#/$defs/record" }
+    },
+    "dropped": { "$ref": "#/$defs/nonnegativeInt32" },
+    "incomplete": { "$ref": "#/$defs/nonnegativeInt32" },
+    "errors": { "$ref": "#/$defs/nonnegativeInt32" },
+    "control_source": { "type": "string", "const": "HANDLER" },
+    "input_queue_availability": { "type": "string", "const": "NOT_INSTRUMENTED" }
+  },
+  "required": [
+    "measurement_version", "status", "case_id", "mode", "build_type", "debuggable",
+    "clock_domain", "timestamp_resolution_ns", "iterations", "wall_duration_ns", "checksum",
+    "trace_enabled", "records", "dropped", "incomplete", "errors", "control_source",
+    "input_queue_availability"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": { "properties": { "mode": { "enum": ["BARE", "OFF"] } }, "required": ["mode"] },
+      "then": { "properties": { "records": { "maxItems": 0 } } },
+      "else": { "properties": { "records": { "minItems": 1 } } }
+    },
+    {
+      "if": { "properties": { "mode": { "const": "BARE" } }, "required": ["mode"] },
+      "then": { "properties": { "case_id": { "const": "MARKER_PAIR" } } }
+    },
+    {
+      "if": { "properties": { "mode": { "enum": ["BARE", "OFF", "RECORD"] } }, "required": ["mode"] },
+      "then": { "properties": { "trace_enabled": { "const": false } } }
+    },
+    {
+      "if": { "properties": { "case_id": { "const": "MARKER_PAIR" } }, "required": ["case_id"] },
+      "then": { "properties": { "iterations": { "const": 256 }, "checksum": { "const": -2348533501784038328 } } }
+    },
+    {
+      "if": { "properties": { "case_id": { "const": "REQUEST_ASSEMBLY" } }, "required": ["case_id"] },
+      "then": { "properties": { "iterations": { "const": 4 }, "checksum": { "const": 48 } } }
+    },
+    {
+      "if": { "properties": { "case_id": { "const": "CONTROL_HANDOFF" } }, "required": ["case_id"] },
+      "then": { "properties": { "iterations": { "const": 1 }, "checksum": { "const": 212 } } }
+    }
+  ],
+  "$defs": {
+    "nonnegativeInt64": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "nonnegativeInt32": { "type": "integer", "minimum": 0, "maximum": 2147483647 },
+    "record": {
+      "type": "object",
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1, "maximum": 512 },
+        "stage": {
+          "type": "string",
+          "enum": [
+            "CONTROL_INPUT", "CONTROL_HANDLER", "DISPATCH_GATE", "NATIVE_TERMINAL", "MANUAL_GRANTED",
+            "RETURN_ACCEPTED", "RETURN_CAPTURE_OPEN", "RETURN_FRAME_READY", "FIRST_DISPATCH",
+            "CAPTURE_REQUEST", "CAPTURE_CALLBACK", "PIXEL_COPY", "PNG_ENCODE", "PNG_OUTPUT_COPY",
+            "REQUEST_PREFLIGHT", "KEY_RESOLVE", "BASE64_ENCODE", "JSON_ENCODE", "HTTP_UPLOAD",
+            "HTTP_RESPONSE_READ", "RESPONSE_PARSE", "AUDIT_APPEND", "TASK_PERSIST", "HISTORY_RECOVERY",
+            "WORK_RETIRE", "SYNTHETIC_WORK", "PNG_COMPLETE"
+          ]
+        },
+        "start_offset_ns": { "$ref": "#/$defs/nonnegativeInt64" },
+        "end_offset_ns": { "$ref": "#/$defs/nonnegativeInt64" },
+        "duration_ns": { "$ref": "#/$defs/nonnegativeInt64" },
+        "status": { "type": "string", "enum": ["COMPLETE", "FAILED", "CANCELLED"] }
+      },
+      "required": ["seq", "stage", "start_offset_ns", "end_offset_ns", "duration_ns", "status"],
+      "additionalProperties": false
+    }
+  }
+}

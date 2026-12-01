@@ -8,7 +8,7 @@ enum class Phase { ORIGINAL, VERIFY, CONFIRM, RECOVERY }
 enum class StartMode { SELECTED_APP, HOME_AUTO }
 
 data class ModelProfile(
-    val baseUrl: String = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    val baseUrl: String = "",
     val model: String = "qwen3.8-max",
     val apiKey: String = "",
     val id: String = UUID.randomUUID().toString(),
@@ -29,8 +29,9 @@ data class SessionOptions(
     val automaticRecovery: Boolean = true,
 ) {
     val promptBundleVersion: String get() = if (startMode == StartMode.HOME_AUTO) "1.2.0" else "1.1.0"
-    // Adapter acceptance can evolve independently of the frozen request/prompt bundle.
-    val adapterVersion: String get() = if (startMode == StartMode.HOME_AUTO) "1.4.0" else "1.1.0"
+    // Adapter 1.7 isolates Flash wire tool names; strict scalar arguments and bounded retry feedback remain.
+    val adapterVersion: String get() = if (gui.model == "qwen3.8-flash") "1.7.0"
+        else if (startMode == StartMode.HOME_AUTO) "1.4.0" else "1.1.0"
     val executionPolicyVersion: String get() = if (automaticRecovery) "1.2.0" else "1.1.0"
 }
 
@@ -49,6 +50,8 @@ data class GuiContext(
     val history: List<Turn> = emptyList(),
     val frame: ScreenFrame,
     val returnNoticeIndex: Int? = null,
+    /** Closed local validation reason only; never rejected arguments, text, images or evaluator evidence. */
+    val protocolFailureReason: String? = null,
 )
 
 data class PlannerContext(
@@ -78,8 +81,9 @@ data class RunSnapshot(
 )
 
 interface ModelGateway {
-    fun preflightGui(context: GuiContext) {}
-    fun preflightPlanner(context: PlannerContext) {}
+    /** Preparation must finish before the Coordinator charges a model attempt. */
+    suspend fun prepareGui(context: GuiContext) {}
+    suspend fun preparePlanner(context: PlannerContext) {}
     suspend fun gui(context: GuiContext): GuiReply
     suspend fun planner(context: PlannerContext): PlannerDecision
     fun cancelAll()

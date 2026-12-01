@@ -16,7 +16,7 @@
 
 配置基准：
 
-- Base URL：https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1
+- Base URL：https://example.invalid/v1
 - 请求地址：Base URL 加 /chat/completions。
 - 若用户粘贴完整请求地址，规范化为上述形式，避免重复追加路径。
 - Key 只由手机安全配置注入 HTTPS 请求；提示词、版本文件、普通日志和导出中不包含 Key。

@@ -5,14 +5,19 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
+import kotlinx.coroutines.CancellationException
 import org.mobileharness.app.core.GuiContext
 import org.mobileharness.app.core.Phase
 import org.mobileharness.app.core.PlannerContext
 import org.mobileharness.app.core.RunFailure
 import org.mobileharness.app.core.ScreenFrame
 import org.mobileharness.app.core.StartMode
+import org.mobileharness.app.measurement.MeasureStage
+import org.mobileharness.app.measurement.PerformanceMarkers
 import java.nio.ByteBuffer
 import java.util.Base64
+import java.util.IdentityHashMap
 
 internal class ModelRequestAssembler(private val asset: (String) -> String) {
     private val gson = GsonBuilder().serializeNulls().create()
@@ -21,7 +26,9 @@ internal class ModelRequestAssembler(private val asset: (String) -> String) {
     val observationTools: JsonArray = read("gui/tools.observation.json").asJsonArray
     private val placeholder = Regex("\\{\\{([A-Z_]+)\\}\\}")
 
-    fun gui(context: GuiContext): ByteArray = preflight {
+    fun gui(context: GuiContext, control: PreparationControl? = null): ByteArray = preflight {
+        control?.checkpoint(PreparationStage.CONTEXT)
+        val images = pipelineImages(control)
         val options = context.options
         require(options.task.isNotBlank() && options.gui.model.isNotBlank())
         if (options.startMode == StartMode.HOME_AUTO) {
@@ -39,14 +46,17 @@ internal class ModelRequestAssembler(private val asset: (String) -> String) {
             Phase.CONFIRM -> "gui/confirm.task.txt"
         }
         if (context.phase != Phase.ORIGINAL) require(context.objective.isNotBlank())
-        val conditions = context.conditions.joinToString("\n") { "- $it" }
+        val conditions = context.conditions.joinToString("\n") {
+            control?.checkpoint(PreparationStage.CONTEXT)
+            "- $it"
+        }
         val slots = mapOf(
             "ORIGINAL_TASK" to options.task,
             "INITIAL_APP_PACKAGE" to options.initialPackage,
-            "AUTHORIZED_APP_PACKAGES_JSON" to gson.toJson(options.authorizedPackages.sorted()),
+            "AUTHORIZED_APP_PACKAGES_JSON" to checked(control) { gson.toJson(options.authorizedPackages.sorted()) },
             "START_MODE" to options.startMode.name,
             "HOME_APP_PACKAGE" to options.homePackage,
-            "AUTHORIZED_APP_LABELS_JSON" to gson.toJson(options.authorizedAppLabels.toSortedMap()),
+            "AUTHORIZED_APP_LABELS_JSON" to checked(control) { gson.toJson(options.authorizedAppLabels.toSortedMap()) },
             "REMAINING_OBJECTIVE" to context.objective,
             "OBSERVABLE_COMPLETION_CONDITIONS" to conditions,
             "CHECK_OBJECTIVE" to context.objective,
@@ -55,12 +65,21 @@ internal class ModelRequestAssembler(private val asset: (String) -> String) {
             "VISIBLE_FINAL_STATE" to conditions,
         )
         val messages = JsonArray()
-        messages.add(message("system", text("gui/system.txt")))
-        messages.add(message("user", render(text(taskFile), slots)))
+        val guiSystem = text("gui/system.txt", control)
+        val system = when (options.adapterVersion) {
+            FlashToolProtocol.VERSION -> guiSystem + "\n\n" + text("gui/flash-namespaced.system.txt", control)
+            "1.5.0", "1.6.0" -> guiSystem + "\n\n" + text("gui/flash-protocol.system.txt", control)
+            else -> guiSystem
+        }
+        messages.add(message("system", system))
+        messages.add(message("user", render(text(taskFile, control), slots, control)))
         context.history.forEachIndexed { index, turn ->
-            if (notice == index) messages.add(message("user", text("gui/control.returned.txt")))
+            control?.checkpoint(PreparationStage.CONTEXT, completed = index.toLong(), total = context.history.size.toLong())
+            if (notice == index) messages.add(message("user", text("gui/control.returned.txt", control)))
             val arguments = StrictJson.parse(turn.reply.argumentsJson).objectValue()
-            val function = obj("name" to turn.reply.action.name, "arguments" to turn.reply.argumentsJson)
+            val wireName = if (options.adapterVersion == FlashToolProtocol.VERSION)
+                FlashToolProtocol.wireName(turn.reply.action.name) else turn.reply.action.name
+            val function = obj("name" to wireName, "arguments" to turn.reply.argumentsJson)
             val historyTools = if (context.phase == Phase.VERIFY || context.phase == Phase.CONFIRM) observationTools else executionTools
             val matching = historyTools.singleOrNull { it.objectValue().required("function").objectValue().required("name").stringValue() == turn.reply.action.name }
                 ?: error("History tool")
@@ -71,23 +90,33 @@ internal class ModelRequestAssembler(private val asset: (String) -> String) {
                 "content" to gson.toJson(obj("execution_status" to turn.result.status,
                     "message" to (turn.result.failureReason?.modelFeedback ?: turn.result.message)))))
         }
-        if (notice == context.history.size) messages.add(message("user", text("gui/control.returned.txt")))
+        if (notice == context.history.size) messages.add(message("user", text("gui/control.returned.txt", control)))
         val frame = context.frame
-        val observation = render(text("gui-observation.template.txt"), mapOf(
+        val observation = render(text("gui-observation.template.txt", control), mapOf(
             "FRAME_ID" to frame.id, "IMAGE_WIDTH" to frame.width.toString(),
-            "IMAGE_HEIGHT" to frame.height.toString(), "GUI_PHASE" to context.phase.name))
+            "IMAGE_HEIGHT" to frame.height.toString(), "GUI_PHASE" to context.phase.name), control)
         val content = JsonArray().apply {
             add(obj("type" to "text", "text" to observation))
-            add(image(frame))
+            if (context.protocolFailureReason != null) {
+                require(options.adapterVersion in setOf("1.6.0", FlashToolProtocol.VERSION))
+                GuiProtocolCorrection.reason(context.protocolFailureReason)?.let { reason ->
+                    add(obj("type" to "text", "text" to render(text("gui/flash-protocol.correction.txt", control),
+                        mapOf("VALIDATION_REASON" to reason.name), control)))
+                }
+            }
+            add(image(frame, control, 0, images))
         }
         messages.add(obj("role" to "user", "content" to content))
         val body = common(options.gui.model, "gui_body_overrides")
         body.add("messages", messages)
-        body.add("tools", (if (context.phase == Phase.VERIFY || context.phase == Phase.CONFIRM) observationTools else executionTools).deepCopy())
-        encode(body)
+        val tools = if (context.phase == Phase.VERIFY || context.phase == Phase.CONFIRM) observationTools else executionTools
+        body.add("tools", if (options.adapterVersion == FlashToolProtocol.VERSION) FlashToolProtocol.tools(tools) else tools.deepCopy())
+        encode(body, control, images)
     }
 
-    fun planner(context: PlannerContext): ByteArray = preflight {
+    fun planner(context: PlannerContext, control: PreparationControl? = null): ByteArray = preflight {
+        control?.checkpoint(PreparationStage.CONTEXT)
+        val images = pipelineImages(control)
         require(context.callIndex in 1..2)
         require(context.options.harness && context.options.task.isNotBlank() && context.options.planner.model.isNotBlank())
         require(context.frames.isNotEmpty() && context.frames.size <= 3)
@@ -102,13 +131,19 @@ internal class ModelRequestAssembler(private val asset: (String) -> String) {
             "pre_handoff_frame_id" to context.preHandoffFrameId,
             "verification_failed" to context.verificationFailed)
         val actions = JsonArray()
-        context.completedActions.filter { it.result.status == "completed" && it.reply.action.name != "finish" }.forEach { turn ->
+        context.completedActions.filter {
+            control?.checkpoint(PreparationStage.CONTEXT)
+            it.result.status == "completed" && it.reply.action.name != "finish"
+        }.forEach { turn ->
+            control?.checkpoint(PreparationStage.CONTEXT)
             actions.add(obj("action" to turn.reply.action.name,
                 "arguments" to StrictJson.parse(turn.reply.argumentsJson), "execution_status" to "completed"))
         }
         input.add("own_action_history", actions)
         val descriptions = JsonArray()
-        context.frames.forEach { frame -> descriptions.add(obj("evidence_id" to frame.id,
+        context.frames.forEach { frame ->
+            control?.checkpoint(PreparationStage.CONTEXT)
+            descriptions.add(obj("evidence_id" to frame.id,
             "width" to frame.width, "height" to frame.height,
             "is_latest_observation" to (frame.id == context.currentFrameId),
             "is_pre_handoff" to (frame.id == context.preHandoffFrameId))) }
@@ -121,19 +156,20 @@ internal class ModelRequestAssembler(private val asset: (String) -> String) {
             "required_evidence" to gson.toJsonTree(context.checkConditions),
             "executor_report_unverified" to context.checkReport))
         val content = JsonArray().apply {
-            add(obj("type" to "text", "text" to gson.toJson(input)))
-            context.frames.forEach { frame ->
+            add(obj("type" to "text", "text" to checked(control) { gson.toJson(input) }))
+            context.frames.forEachIndexed { ordinal, frame ->
+                control?.checkpoint(PreparationStage.CONTEXT)
                 add(obj("type" to "text", "text" to "Public image evidence: ${frame.id}"))
-                add(image(frame))
+                add(image(frame, control, ordinal, images))
             }
         }
         val messages = JsonArray().apply {
-            add(message("system", text("planner/${if (context.callIndex == 1) "first" else "second"}.system.txt")))
+            add(message("system", text("planner/${if (context.callIndex == 1) "first" else "second"}.system.txt", control)))
             add(obj("role" to "user", "content" to content))
         }
         val body = common(context.options.planner.model, "planner_body_overrides")
         body.add("messages", messages)
-        encode(body)
+        encode(body, control, images)
     }
 
     private fun common(model: String, overrides: String): JsonObject = profile.required("common_request_body").objectValue().deepCopy().apply {
@@ -141,7 +177,12 @@ internal class ModelRequestAssembler(private val asset: (String) -> String) {
         profile.required(overrides).objectValue().entrySet().forEach { (key, value) -> add(key, value.deepCopy()) }
     }
 
-    private fun image(frame: ScreenFrame): JsonObject {
+    private fun pipelineImages(control: PreparationControl?): IdentityHashMap<JsonElement, PipelineImage>? =
+        if (control?.mode == PreparationMode.PIPELINED) IdentityHashMap() else null
+
+    private fun image(frame: ScreenFrame, control: PreparationControl?, ordinal: Int,
+        images: IdentityHashMap<JsonElement, PipelineImage>?): JsonObject {
+        control?.checkpoint(PreparationStage.CONTEXT, ordinal)
         if (frame.id.isBlank() || frame.width <= 0 || frame.height <= 0 || frame.png.size < 33 || frame.png.size >= 20_000_000) observationFailure()
         val signature = byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10)
         if (!frame.png.copyOfRange(0, 8).contentEquals(signature)) observationFailure()
@@ -149,25 +190,74 @@ internal class ModelRequestAssembler(private val asset: (String) -> String) {
         if (header.getInt(8) != 13 || header.getInt(12) != 0x49484452 || header.getInt(16) != frame.width || header.getInt(20) != frame.height) observationFailure()
         val prefix = "data:image/png;base64,"
         if (prefix.length + 4L * ((frame.png.size + 2L) / 3L) >= 20_000_000L) observationFailure()
-        return obj("type" to "image_url", "image_url" to obj("url" to prefix + Base64.getEncoder().encodeToString(frame.png)),
+        if (images != null) {
+            // An identity-bound field descriptor, never a text marker matched against user content.
+            val field = JsonPrimitive("")
+            images[field] = PipelineImage(frame.png, ordinal)
+            return obj("type" to "image_url", "image_url" to obj("url" to field), "max_pixels" to 2_621_440)
+        }
+        val work = {
+            PerformanceMarkers.measure(MeasureStage.BASE64_ENCODE) {
+                if (control == null) Base64.getEncoder().encodeToString(frame.png)
+                else if (control.mode == PreparationMode.REFERENCE)
+                    control.cost(PreparationCostStage.BASE64_BUILD, ordinal) { Base64.getEncoder().encodeToString(frame.png) }
+                else ChunkedBase64Encoder.encode(frame.png, control, ordinal)
+            }
+        }
+        val encoded = if (control == null) work() else control.cost(PreparationCostStage.BASE64_TOTAL, ordinal) {
+            control.stage(PreparationStage.BASE64, ordinal, work)
+        }
+        control?.checkpoint(PreparationStage.CONTEXT, ordinal)
+        return obj("type" to "image_url", "image_url" to obj("url" to prefix + encoded),
             "max_pixels" to 2_621_440)
     }
 
-    private fun encode(body: JsonObject): ByteArray {
-        val result = gson.toJson(body).toByteArray(Charsets.UTF_8)
-        if (result.size >= 64_000_000) { result.fill(0); observationFailure() }
-        return result
+    private fun encode(body: JsonObject, control: PreparationControl?, images: IdentityHashMap<JsonElement, PipelineImage>?): ByteArray {
+        if (images != null) {
+            val owner = checkNotNull(control)
+            return encodePipelineBody(owner) { PipelinedRequestEncoder.encode(gson, body, images, owner) }
+        }
+        val work = { PerformanceMarkers.measure(MeasureStage.JSON_ENCODE) { BoundedUtf8JsonEncoder.encode(gson, body, control) } }
+        return if (control == null) work() else control.stage(PreparationStage.JSON, block = work)
     }
 
-    private fun render(template: String, values: Map<String, String>): String = placeholder.replace(template) { match ->
-        values[match.groupValues[1]] ?: error("Missing template value")
+    private fun render(template: String, values: Map<String, String>, control: PreparationControl? = null): String = checked(control) {
+        placeholder.replace(template) { match ->
+            control?.checkpoint(PreparationStage.CONTEXT)
+            values[match.groupValues[1]] ?: error("Missing template value")
+        }
     }
     private fun message(role: String, content: String): JsonObject = obj("role" to role, "content" to content)
     private fun obj(vararg fields: Pair<String, Any?>): JsonObject = JsonObject().apply {
         fields.forEach { (key, value) -> add(key, if (value is JsonElement) value else gson.toJsonTree(value)) }
     }
-    private fun text(name: String): String = asset(name)
-    private fun read(name: String): JsonElement = try { StrictJson.parse(text(name)) } catch (_: Exception) { throw RunFailure("COORDINATOR", "INVALID_STATE") }
+    private inline fun <T> checked(control: PreparationControl?, block: () -> T): T {
+        control?.checkpoint(PreparationStage.CONTEXT)
+        val result = block()
+        control?.checkpoint(PreparationStage.CONTEXT)
+        return result
+    }
+    private fun text(name: String, control: PreparationControl? = null): String = checked(control) { asset(name) }
+    private fun read(name: String): JsonElement = try { StrictJson.parse(text(name)) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { throw RunFailure("COORDINATOR", "INVALID_STATE") }
     private fun observationFailure(): Nothing = throw RunFailure("COORDINATOR", "OBSERVATION_UNAVAILABLE")
-    private inline fun <T> preflight(block: () -> T): T = try { block() } catch (failure: RunFailure) { throw failure } catch (_: Exception) { throw RunFailure("COORDINATOR", "INVALID_STATE") }
+    private inline fun <T> preflight(block: () -> T): T = try { block() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: RunFailure) { throw failure }
+        catch (_: Exception) { throw RunFailure("COORDINATOR", "INVALID_STATE") }
+}
+
+/** Retain a complete candidate body through all enclosing stage/marker exit callbacks. */
+internal fun encodePipelineBody(control: PreparationControl, build: () -> ByteArray): ByteArray {
+    var owned: ByteArray? = null
+    try {
+        control.stage(PreparationStage.JSON) {
+            PerformanceMarkers.measure(MeasureStage.JSON_ENCODE) { owned = build() }
+        }
+        return checkNotNull(owned)
+    } catch (failure: Throwable) {
+        owned?.fill(0)
+        throw failure
+    }
 }

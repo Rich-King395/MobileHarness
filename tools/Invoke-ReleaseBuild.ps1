@@ -11,7 +11,8 @@ param(
     [string] $SigningConfig = 'D:\Android\Signing\MobileHarness\signing.dpapi.json',
     [string] $JdkHome = 'D:\Android\Jdks\jdk-17.0.20.1+1',
     [string] $GradleUserHome = 'D:\Android\GradleUserHome\MobileHarness',
-    [switch] $Offline
+    [switch] $Offline,
+    [switch] $IncludeDeployment
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ReleaseSigning.Common.ps1')
@@ -40,6 +41,7 @@ try {
     Push-Location -LiteralPath $project
     $locationChanged = $true
     $arguments = @('--no-configuration-cache', '--no-daemon', ':app:assembleRelease')
+    if ($IncludeDeployment) { $arguments += ':app:assembleDeploymentPublic' }
     if ($Offline) { $arguments += '--offline' }
     & $wrapper @arguments
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed. Signing environment has been cleared; the release identity was retained.' }

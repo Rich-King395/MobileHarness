@@ -144,6 +144,44 @@ class ProtocolDiagnosticsTest {
         assertGuiReason(ProtocolReason.VALID, wait, Phase.CONFIRM)
     }
 
+    @Test fun schemaDiagnosticsExposeOnlyClosedFieldAndTypesWithoutChangingAcceptance() {
+        val raw = arguments("{\"x\":\"240\",\"y\":350}")
+        assertGuiReason(ProtocolReason.SCHEMA_WRONG_TYPE, raw)
+        val diagnostic = protocol.inspectGui(raw, Phase.ORIGINAL)
+        assertEquals(ProtocolArgumentField.X, diagnostic.argumentField)
+        assertEquals(ProtocolValueType.INTEGER, diagnostic.expectedType)
+        assertEquals(ProtocolValueType.STRING, diagnostic.actualType)
+        assertFalse(diagnostic.toString().contains("240"))
+        val stringTool = changed {
+            function(it).addProperty("name", "input_text")
+            function(it).addProperty("arguments", "{\"text\":123}")
+        }
+        assertEquals(ProtocolArgumentField.TEXT, protocol.inspectGui(stringTool, Phase.ORIGINAL).argumentField)
+        assertEquals(ProtocolValueType.NUMBER, protocol.inspectGui(stringTool, Phase.ORIGINAL).actualType)
+        assertEquals(ProtocolArgumentSyntax.UNESCAPED_CONTROL_IN_STRING,
+            protocol.inspectGui(arguments("{\"x\":\"synthetic\nvalue\",\"y\":3}"), Phase.ORIGINAL).argumentSyntax)
+        assertEquals(ProtocolArgumentSyntax.INVALID_STRING_ESCAPE,
+            protocol.inspectGui(arguments("{\"x\":\"synthetic\\q\",\"y\":3}"), Phase.ORIGINAL).argumentSyntax)
+    }
+
+    @Test fun coordinateArraysAreDiagnosedButNeverUnwrappedOrReinterpreted() {
+        val arrays = listOf("[]" to ProtocolArrayShape.EMPTY, "[240]" to ProtocolArrayShape.SINGLE_INTEGER,
+            "[240,350]" to ProtocolArrayShape.MULTIPLE_INTEGERS, "[240.5]" to ProtocolArrayShape.OTHER,
+            "[\"SYNTHETIC_PRIVATE\"]" to ProtocolArrayShape.OTHER, "[[240,350]]" to ProtocolArrayShape.OTHER)
+        for ((array, shape) in arrays) {
+            val raw = arguments("{\"x\":$array,\"y\":350}")
+            assertGuiReason(ProtocolReason.SCHEMA_WRONG_TYPE, raw)
+            val d = protocol.inspectGui(raw, Phase.ORIGINAL)
+            assertEquals(ProtocolArgumentField.X, d.argumentField)
+            assertEquals(shape, d.argumentArrayShape)
+            assertFalse(d.toString().contains("SYNTHETIC_PRIVATE"))
+            assertFalse(d.toString().contains("240"))
+        }
+        val valid = protocol.gui(arguments("{\"x\":240,\"y\":350}"), Phase.ORIGINAL)
+        assertEquals(mapOf("x" to 240, "y" to 350), valid.action.arguments)
+        assertEquals("{\"x\":240,\"y\":350}", valid.argumentsJson)
+    }
+
     @Test fun noUnknownProviderTextCanEscapeViaMetadataOrDiagnosticException() {
         val marker = "SYNTHETIC_SECRET_DO_NOT_EXPORT"
         val raw = changed {
@@ -160,7 +198,16 @@ class ProtocolDiagnosticsTest {
         assertFalse(protocol.inspectGui(unknownFinish, Phase.ORIGINAL).toString().contains(marker))
         ProtocolDiagnostic::class.java.declaredFields.filterNot { it.isSynthetic }.forEach { field ->
             // Compose also emits a non-synthetic static primitive-int stability marker.
-            assertTrue("Diagnostic fields must be enum or integer only: ${field.name}",
+            val closedCollection = when (field.name) {
+                "argumentTokens" -> java.util.List::class.java to ProtocolArgumentToken::class.java
+                "argumentFields" -> java.util.Set::class.java to ProtocolArgumentField::class.java
+                else -> null
+            }
+            if (closedCollection != null) {
+                assertEquals(closedCollection.first, field.type)
+                val generic = field.genericType as java.lang.reflect.ParameterizedType
+                assertEquals(listOf(closedCollection.second), generic.actualTypeArguments.toList())
+            } else assertTrue("Diagnostic fields must be enum, integer or typed closed enum collection: ${field.name}",
                 field.type.isEnum || field.type == Int::class.javaObjectType || field.type == Int::class.javaPrimitiveType)
         }
         try { StrictJson.parse("{\"$marker\":\"truncated") ; fail("Expected rejection") }

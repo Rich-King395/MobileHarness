@@ -91,7 +91,7 @@ class FixtureGroundingVerification(context: Context) {
             probeTransport = transport
             val model = if (transport == null) QwenGateway(context, app.profiles::keyFor) else QwenGateway(
                 { name -> asset("1.1.0", name) }, transport,
-                { name -> asset("1.2.0", name) }, app.profiles::keyFor,
+                { name -> asset("1.2.0", name) }, keyResolver = app.profiles::keyFor,
             )
             model.protocolDiagnosticObserver = { diagnostic ->
                 change(onResult) { it.copy(protocol = diagnostic.safeFields()) }
@@ -383,7 +383,7 @@ class FixtureGroundingVerification(context: Context) {
             val request = GuiContext(options, Phase.ORIGINAL, frame = captured)
             transport.bind(request)
             withContext(Dispatchers.Main.immediate) { requireProbeHome(phone, controls, home.packageName) }
-            model.preflightGui(request)
+            model.prepareGui(request)
             currentCoroutineContext().ensureActive()
             controls.markAttempt()
             change(report) { it.copy(guiAttempts = 1, code = "MODEL_PENDING", modelCode = "MODEL_PENDING") }
@@ -518,7 +518,7 @@ class FixtureGroundingVerification(context: Context) {
                 probeTransport?.bind(request)
             }
             requireFixture(phone, controls)
-            model.preflightGui(request)
+            model.prepareGui(request)
             currentCoroutineContext().ensureActive()
             requireFixture(phone, controls)
             controls.markAttempt()

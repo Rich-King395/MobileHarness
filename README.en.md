@@ -4,54 +4,68 @@ English · [简体中文](README.md)
 
 [![Android CI](https://github.com/Rich-King395/MobileHarness/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Rich-King395/MobileHarness/actions/workflows/android-ci.yml)
 
-Let a GUI Agent perform tasks on your Android phone, with control you can take over and return when needed.
+Run a GUI agent directly on your Android phone. Take control when needed, make your changes, then hand control back to the agent.
 
-First public beta: `0.10.0-beta.1` · [Download signed APK](https://github.com/Rich-King395/MobileHarness/releases/download/v0.10.0-beta.1/MobileHarness-0.10.0-beta.1-release.apk) · [Release notes and checksums](https://github.com/Rich-King395/MobileHarness/releases/tag/v0.10.0-beta.1). Development: `0.10.0-dev`. License: [Apache-2.0](LICENSE).
+Models run through remote APIs. After installation and permission setup, everyday use requires no computer connection.
+
+## 📥 Download
+
+| Edition | Purpose | Download |
+| --- | --- | --- |
+| **Standard · Recommended** | Everyday tasks, human–agent collaboration, Harness ON/OFF | [Download APK](https://github.com/Rich-King395/MobileHarness/releases/download/v0.11.0-beta.1/MobileHarness-0.11.0-beta.1-release.apk) |
+| Deployment measurement | Normal task execution plus on-device resource measurement | [Download APK](https://github.com/Rich-King395/MobileHarness/releases/download/v0.11.0-beta.1/MobileHarness-0.11.0-beta.1-deployment.apk) |
+
+[Release notes and SHA-256 checksums](https://github.com/Rich-King395/MobileHarness/releases/tag/v0.11.0-beta.1)
+
+Requires **Android 11 or later and an ARM64 device**. Previous device deployments include Pixel 4, Galaxy S10, Redmi Note 13 and Huawei nova 8 Pro. Permission and background-management behavior may vary on other devices.
+
+Both editions can coexist, with separate settings and records. Enable only the accessibility service of the edition you are using. The public measurement edition has a separate installation identity and preserves existing local research installations.
 
 ## ✨ Features
 
-- **Runs on your phone**: after installation and setup, everyday use requires no computer. Models run through remote services.
-- **Open-ended tasks**: the Agent chooses and opens Apps within your authorized scope, without requiring an initial App for every task.
-- **Manual takeover**: use the edge floating control to take over, return control, or stop a task. A notification provides a backup entry.
-- **Optional Harness**: after you return control, a Planner helps identify remaining work. With Harness off, the Agent continues with the original task and its own history.
-- **Multiple model profiles**: save named profiles and select the GUI Agent and Planner services and models separately.
-- **Local experiment records**: review task text, steps used, Planner calls, and user ratings; filter, summarize, and export analysis CSV files.
-- **Chinese and English interface**.
+- **Choose your tasks**: the agent operates within your authorized app scope.
+- **Take over and return control** through the edge overlay or notification.
+- **Optional Harness**: when enabled, a Planner prepares recovery after you return control; when disabled, the agent continues with the original task and its own history.
+- **Independent model selection**: save multiple profiles and select GUI Agent and Planner separately.
+- **Local task records**: review tasks, step usage, Planner calls and termination reasons, and add your outcome rating.
+- **English and Simplified Chinese UI**.
 
 ## 🚀 Get started
 
-1. **Install and grant permissions**: download the APK and follow Android's prompts to allow the installation source. Open the app, manually enable its accessibility service, and allow notifications. If Android blocks a restricted setting, see the [release notes](https://github.com/Rich-King395/MobileHarness/releases/tag/v0.10.0-beta.1).
-2. **Configure models**: on the Models page, add a name, HTTPS endpoint, model name, and your own API Key. Select a profile for the GUI Agent and for the Planner.
-3. **Choose authorized Apps**: select which Apps the Agent may operate on the task page. This scope is reused for later tasks and can be adjusted when needed.
-4. **Give a task**: enter your goal, choose Harness on or off and a step budget, then acknowledge that necessary screenshots will be sent to the configured remote services before starting. The default GUI budget is 30 steps.
-5. **Take over and return**: expand the floating control and request takeover. Wait for “Pausing” to change to “Manual” before operating the phone, then return control when ready. Use Stop to end the task.
+1. Install the standard edition. Enable its accessibility service and allow notifications when prompted. If Android blocks restricted settings, allow them in the system app-info screen before retrying.
+2. Add a profile on the **Models** page with your service address, exact model name and API key. Select a profile for both GUI Agent and Planner.
+3. Select the apps the agent may operate.
+4. Enter a task, choose Harness ON/OFF and a step budget, acknowledge remote screenshot processing, and start.
 
-The current version supports **one effective takeover and return per task**. Manual actions do not consume or reset the GUI budget; Planner calls are recorded separately.
+The service must support the current Chat Completions, image-input and action-tool protocol. Matching model names do not guarantee compatibility across providers. The default GUI budget is 30 steps; Planner attempts are counted separately.
 
-Release and development versions can be installed together, with separate profiles and records. Enable only one version’s accessibility service at a time. Set up the release version separately on first use.
+## 🤝 Take over and return
 
-## 📱 Devices and models
+Expand the overlay and request control. Wait for **Manual control** before interacting with the phone. When finished, return control; the agent obtains a fresh observation and continues. Use Stop to end the task.
 
-| Item | Current scope |
-| --- | --- |
-| Android | Android 11 minimum; primarily tested on Google Pixel 4 / Android 13. Other devices await validation. |
-| Inference | Uses your configured remote services; the APK includes neither a model service nor an API Key. |
-| Model compatibility | Primarily validated with Qwen 3.8 MAX. Other models must meet the existing API and action protocol requirements. |
+- Each task supports one effective takeover and return.
+- Manual actions do not consume or reset the GUI budget.
+- A model completion statement does not prove success. Check the final result.
 
-Naming a profile GPT or Claude does not add support for its native API. The GUI Agent and Planner may use the same profile or different profiles.
+## 📊 Deployment measurement
 
-## 📊 Records and results
+Tap **Measure** on the task page, select a mode and arm the measurement, then start a task normally. Return to the measurement page to inspect its status and export JSON.
 
-- On Records, review task text, GUI usage, Planner calls, end reasons, and user completion ratings.
-- Add or update ratings for previous tasks, filter by Harness mode and rating, and view descriptive summaries.
-- Analysis CSV exports include usage, ratings, durations, and call statistics. They exclude task text, API Keys, screenshots, and manual action trajectories.
+Measurements cover CPU, resident memory, local processing latency and takeover response. The standard edition does not enable the deployment recorder. [Measurement guide](docs/MEASUREMENT_GUIDE.en.md)
 
-A model declaring an end is recorded separately from task completion. User ratings are not independent success verification, and summaries across different tasks do not establish the effect of Harness.
+## 🔒 Data and permissions
 
-## 🔒 Data boundaries
+- Task content and necessary screenshots are sent to your configured remote model service.
+- No screenshots or operation traces are collected during manual control. Observation resumes after return.
+- Screenshots are temporary inference inputs; screenshot history is not retained.
+- Authorize only permitted apps and data. Remote data handling follows your provider's policy.
 
-- API Keys are encrypted locally. They are not bundled with the APK or included in ordinary logs or exports.
-- Original tasks are encrypted locally for later review. During execution, task content and necessary screenshots are sent to your configured model services.
-- Screenshots are held temporarily in memory only as needed by the GUI Agent or Planner. No screenshot history or long-term screenshot storage is kept.
-- No screen images or action trajectories are collected during manual control. A fresh observation is taken after control is returned.
-- Remote data retention and use follow each provider’s policies. Operate only devices, Apps, and data you are authorized to use.
+## ❓ Troubleshooting
+
+For failed requests, check connectivity, service address, API key, exact model name and the profiles selected for both roles. If accessibility disconnects, check its system setting and background restrictions.
+
+Report problems through [GitHub Issues](https://github.com/Rich-King395/MobileHarness/issues), including the app version, phone model and error code. Do not attach credentials, private task content or sensitive screenshots.
+
+## 📄 License
+
+[Apache-2.0](LICENSE). Third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

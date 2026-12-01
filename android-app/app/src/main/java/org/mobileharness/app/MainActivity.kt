@@ -59,6 +59,8 @@ import org.mobileharness.app.platform.AppChannels
 import org.mobileharness.app.platform.ForegroundStabilityGate
 import org.mobileharness.app.platform.PlatformReadiness
 import org.mobileharness.app.model.QwenGateway
+import org.mobileharness.app.measurement.DeploymentPoint
+import org.mobileharness.app.measurement.DeploymentProbe
 import org.mobileharness.app.storage.MinimalAudit
 import org.mobileharness.app.storage.ProfileStore
 import org.mobileharness.app.storage.AuthorizedAppsStore
@@ -152,6 +154,7 @@ class MainActivity : ComponentActivity() {
             harness = request.harness, budget = request.budget, gui = request.gui, planner = request.planner,
             startMode = StartMode.HOME_AUTO, homePackage = homePackage, authorizedAppLabels = request.authorizedAppLabels,
         )
+        DeploymentProbe.emit(DeploymentPoint.SUBMIT, harness = options.harness)
         starting.value = true
         startupNote.value = uiText(R.string.ui_opening_home)
         startupJob = app.scope.launch {
@@ -183,6 +186,7 @@ class MainActivity : ComponentActivity() {
                 startupNote.value = uiText(R.string.ui_home_open_failed)
             } finally {
                 starting.value = false
+                DeploymentProbe.emit(DeploymentPoint.STARTUP_END)
             }
         }
     }
@@ -306,6 +310,14 @@ class MainActivity : ComponentActivity() {
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     IconButton(onClick = { showLanguage = true }) {
                         Icon(painterResource(R.drawable.ic_language), contentDescription = context.getString(R.string.language_title))
+                    }
+                    if (BuildConfig.DEPLOYMENT_MEASUREMENT_ENABLED) {
+                        TextButton(onClick = {
+                            startActivity(Intent().setClassName(this@MainActivity,
+                                "org.mobileharness.app.measurement.DeploymentMeasurementActivity"))
+                        }, enabled = inactive && !isStarting) {
+                            Text(context.getString(R.string.deployment_measurement_entry))
+                        }
                     }
                     TextButton(onClick = { showSetup = true }) { Text(if (connected) context.getString(R.string.ui_connected_badge) else context.getString(R.string.ui_connect_phone)) }
                 }

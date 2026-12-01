@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** Zero-network, synthetic Home/App scope checks. Pixels and coordinates never leave RAM. */
-class AutoStartVerification(private val context: Context) {
+class AutoStartVerification(private val context: Context, private val homeNavigationOnly: Boolean = false) {
     data class Result(val status: String, val code: String, val flags: Map<String, Boolean>,
         val performAttempts: Int, val completedPerforms: Int)
 
@@ -78,14 +78,59 @@ class AutoStartVerification(private val context: Context) {
                 service.setCaptureEnabled(true)
                 homeFrame = service.observe()
                 flags["home_frame_captured"] = true
-                val frame = checkNotNull(homeFrame)
+                var frame = checkNotNull(homeFrame)
+                for (action in listOf(
+                    PhoneAction("long_press", mapOf("x" to 500, "y" to 500, "duration_ms" to 500)),
+                    PhoneAction("input_text", mapOf("text" to "synthetic")),
+                )) {
+                    attempts++
+                    val rejected = try { service.perform(action, frame, setOf(FIXTURE)) { controls.active() }; false }
+                        catch (failure: RunFailure) { failure.category == "DEVICE" && failure.code == "INPUT_FAILED" }
+                    flags["home_${action.name}_rejected"] = rejected
+                    requireFlag(rejected, "HOME_INPUT_NOT_REJECTED")
+                }
+                val swipe = PhoneAction("swipe", mapOf("from_x" to 800, "from_y" to 600,
+                    "to_x" to 200, "to_y" to 600, "duration_ms" to 400))
+                val originalSwipe = swipe.arguments.toMap()
+                for (phase in listOf(Phase.VERIFY, Phase.CONFIRM)) {
+                    controls.snapshot.value = controls.snapshot.value.copy(phase = phase)
+                    attempts++
+                    val rejected = try { service.perform(swipe, frame, setOf(FIXTURE)) { controls.active() }; false }
+                        catch (failure: RunFailure) { failure.code == "INPUT_FAILED" }
+                    flags["home_swipe_${phase.name.lowercase()}_rejected"] = rejected
+                    requireFlag(rejected, "READ_ONLY_HOME_INPUT_NOT_REJECTED")
+                }
+                controls.snapshot.value = controls.snapshot.value.copy(phase = Phase.ORIGINAL)
                 attempts++
-                val rejected = try {
-                    service.perform(PhoneAction("tap", mapOf("x" to 500, "y" to 500)), frame, setOf(FIXTURE)) { controls.active() }
-                    false
-                } catch (failure: RunFailure) { failure.category == "DEVICE" && failure.code == "INPUT_FAILED" }
-                flags["arbitrary_home_tap_rejected"] = rejected
-                requireFlag(rejected, "HOME_INPUT_NOT_REJECTED")
+                val cancelled = try { service.perform(swipe, frame, setOf(FIXTURE)) { false }; false }
+                    catch (failure: RunFailure) { failure.code == "AUTHORIZATION_UNAVAILABLE" }
+                flags["invalidated_home_swipe_rejected"] = cancelled
+                requireFlag(cancelled, "INVALIDATED_HOME_INPUT_NOT_REJECTED")
+                attempts++
+                val swiped = service.perform(swipe, frame, setOf(FIXTURE)) { controls.active() }.status == "completed"
+                if (swiped) completed++
+                flags["home_swipe_completed"] = swiped && !service.inputInFlight
+                flags["home_swipe_arguments_unchanged"] = swipe.arguments == originalSwipe
+                requireFlag(flags["home_swipe_completed"] == true && flags["home_swipe_arguments_unchanged"] == true,
+                    "HOME_SWIPE_FAILED")
+                frame.png.fill(0)
+                // The navigation changed the launcher surface; obtain a new observation.
+                delay(800)
+                homeFrame = service.observe()
+                frame = checkNotNull(homeFrame)
+                if (homeNavigationOnly) {
+                    // Selected-App mode must not inherit the Home navigation exception.
+                    frame.png.fill(0)
+                    service.configureSession(setup.copy(startMode = StartMode.SELECTED_APP,
+                        initialPackage = FIXTURE, homePackage = ""))
+                    service.setCaptureEnabled(true)
+                    val beforeTicket = captureOrdinal(service)
+                    val rejected = try { service.observe().also { it.png.fill(0) }; false }
+                        catch (failure: RunFailure) { failure.code == "AUTHORIZATION_UNAVAILABLE" }
+                    flags["unregistered_home_rejected_before_capture"] = rejected && captureOrdinal(service) == beforeTicket
+                    requireFlag(flags["unregistered_home_rejected_before_capture"] == true, "HOME_SCOPE_NOT_REJECTED")
+                    return@withContext
+                }
                 // Simulate model latency before launch so immediate post-launch observation
                 // does not introduce the screenshot-rate limit as a second variable.
                 delay(650)
@@ -97,6 +142,7 @@ class AutoStartVerification(private val context: Context) {
                 requireFlag(launched, "FIXTURE_LAUNCH_FAILED")
                 frame.png.fill(0)
             }
+            if (!homeNavigationOnly) {
             // Observe immediately after the executor reports launch completion, like the runtime.
             withContext(Dispatchers.Main.immediate) {
                 fixtureFrame = service.observe()
@@ -163,6 +209,7 @@ class AutoStartVerification(private val context: Context) {
                     service.isInitialAppForeground(setup.homePackage) && captureOrdinal(service) == beforeTicket + 1
                 requireFlag(flags["invalidated_launch_observes_current_home"] == true, "INVALIDATED_LAUNCH_REUSED")
                 checkNotNull(homeFrame).png.fill(0)
+            }
             }
         } catch (cancelled: CancellationException) {
             code = "CANCELLED"

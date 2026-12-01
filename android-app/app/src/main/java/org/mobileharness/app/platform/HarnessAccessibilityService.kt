@@ -33,6 +33,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.delay
@@ -50,6 +51,7 @@ import org.mobileharness.app.core.ActionResult
 import org.mobileharness.app.core.ExecutionFailureReason
 import org.mobileharness.app.core.Phase
 import org.mobileharness.app.core.PhoneAction
+import org.mobileharness.app.core.ActionContract
 import org.mobileharness.app.core.PhonePort
 import org.mobileharness.app.core.RunFailure
 import org.mobileharness.app.core.RunSnapshot
@@ -58,15 +60,30 @@ import org.mobileharness.app.core.RuntimeControls
 import org.mobileharness.app.core.ScreenFrame
 import org.mobileharness.app.core.SessionOptions
 import org.mobileharness.app.core.StartMode
+import org.mobileharness.app.measurement.MeasureSpan
+import org.mobileharness.app.measurement.MeasureStage
+import org.mobileharness.app.measurement.MeasureStatus
+import org.mobileharness.app.measurement.PerformanceMarkers
+import org.mobileharness.app.measurement.DeploymentControl
+import org.mobileharness.app.measurement.DeploymentPoint
+import org.mobileharness.app.measurement.DeploymentProbe
+import org.mobileharness.app.measurement.DeploymentSource
+import org.mobileharness.app.measurement.DeploymentWorkKind
+import org.mobileharness.app.measurement.DeploymentRuntimeSelection
+import org.mobileharness.app.measurement.DeploymentAuditHealth
+import org.mobileharness.app.measurement.DeploymentMeasurementController
 import org.mobileharness.app.ui.AppLanguage
 import org.mobileharness.app.ui.AppStrings
 import java.io.ByteArrayOutputStream
+import java.io.FileDescriptor
+import java.io.PrintWriter
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.floor
+import org.json.JSONObject
 
 data class PlatformReadiness(
     val connected: Boolean = false,
@@ -81,6 +98,8 @@ data class PlatformReadiness(
 class HarnessAccessibilityService : AccessibilityService(), PhonePort {
     /** Unset in normal use; probes are read-only and disabled in release builds. */
     @Volatile internal var diagnosticObserver: PlatformDiagnosticObserver? = null
+    /** Explicit debug verification only. Shipping capture remains on the system baseline. */
+    @Volatile internal var diagnosticPngMode: PngEncodingMode? = null
     companion object {
         @Volatile var instance: HarnessAccessibilityService? = null
             private set
@@ -110,6 +129,8 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
     @Volatile private var lastFrame: FrameStamp? = null
     @Volatile private var sessionScope: SessionScope? = null
     @Volatile private var pendingLaunch: LaunchObservation? = null
+    @Volatile private var lastLaunchObservationDiagnostic: Map<String, Any>? = null
+    @Volatile private var lastObservationFailureDiagnostic: Map<String, Any>? = null
     private var overlay: OverlayControlPanel? = null
     private var displayed = RunSnapshot()
     private var stateToken = UUID.randomUUID().toString()
@@ -194,6 +215,102 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
     // Deliberately do not inspect event text, source, package, windows, or event type.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
 
+    /** A privileged, deployment-only state check needs no target window/tree or resource read. */
+    override fun dump(fd: FileDescriptor, writer: PrintWriter, args: Array<out String>?) {
+        if (BuildConfig.DEPLOYMENT_MEASUREMENT_ENABLED &&
+            args?.firstOrNull() == "deployment-audit-health-page-v1") {
+            val prefix = "MOBILEHARNESS_DEPLOYMENT_AUDIT_HEALTH_PAGE_V1="
+            val offset = DeploymentAuditHealth.pageOffset(args.takeIf { it.size == 2 }?.get(1))
+            if (offset == null) {
+                writer.println(prefix + "INVALID_ARGUMENTS")
+            } else if (controls?.snapshot?.value?.state !in setOf(RunState.IDLE, RunState.ENDED)) {
+                writer.println(prefix + "NOT_INACTIVE")
+            } else {
+                val page = runCatching {
+                    val audit = (application as HarnessApplication).audit
+                    DeploymentAuditHealth.encodePage(audit.sessionSummaries(), offset) { id ->
+                        audit.exportMetadata(setOf(id))
+                    }
+                }.getOrNull()
+                if (page == null) writer.println(prefix + "READ_FAILED") else {
+                    writer.println("MOBILEHARNESS_DEPLOYMENT_AUDIT_HEALTH_PAGE_TOTAL_V1=" + page.total)
+                    writer.println(prefix + page.json)
+                }
+            }
+            return
+        }
+        if (BuildConfig.DEPLOYMENT_MEASUREMENT_ENABLED && args?.size == 1) {
+            if (args[0] == "deployment-state-v1") {
+                writer.println("MOBILEHARNESS_DEPLOYMENT_STATE_V1=" +
+                    (controls?.snapshot?.value?.state?.name ?: "UNBOUND"))
+                return
+            }
+            if (args[0] == "deployment-sealed-ready-v1") {
+                val value = if (controls?.snapshot?.value?.state in setOf(RunState.IDLE, RunState.ENDED))
+                    DeploymentMeasurementController.sealedForDiagnostics(application as HarnessApplication).toString()
+                else "NOT_INACTIVE"
+                writer.println("MOBILEHARNESS_DEPLOYMENT_SEALED_READY_V1=" + value)
+                return
+            }
+            if (args[0] in setOf("deployment-takeover-touch-v1", "deployment-return-touch-v1", "deployment-stop-touch-v1")) {
+                val current = controls?.snapshot?.value
+                val command = when (args[0]) {
+                    "deployment-takeover-touch-v1" -> ControlCommand.TAKEOVER
+                    "deployment-return-touch-v1" -> ControlCommand.RETURN
+                    else -> ControlCommand.STOP
+                }
+                val allowed = current != null && when (command) {
+                    ControlCommand.TAKEOVER -> current.state == RunState.AUTO && !current.handoffUsed
+                    ControlCommand.RETURN -> current.state == RunState.MANUAL && !current.handoffUsed
+                    ControlCommand.STOP -> current.state !in setOf(RunState.IDLE, RunState.ENDED, RunState.STOPPING)
+                    else -> false
+                }
+                val result = if (allowed) overlay?.deploymentTouchControl(command) ?: "NOT_READY" else "NOT_READY"
+                writer.println("MOBILEHARNESS_DEPLOYMENT_OWN_TOUCH_V1=$result")
+                return
+            }
+            if (args[0] == "deployment-readiness-v1") {
+                val state = controls?.snapshot?.value?.state
+                if (state in setOf(RunState.IDLE, RunState.ENDED)) {
+                    val profiles = (application as HarnessApplication).profiles
+                    // Local decryption stays inside the App; only readiness booleans leave it.
+                    val gui = runCatching { profiles.hasKey("gui") }.getOrDefault(false)
+                    val planner = runCatching { profiles.hasKey("planner") }.getOrDefault(false)
+                    writer.println("MOBILEHARNESS_DEPLOYMENT_GUI_READY_V1=$gui")
+                    writer.println("MOBILEHARNESS_DEPLOYMENT_PLANNER_READY_V1=$planner")
+                } else writer.println("MOBILEHARNESS_DEPLOYMENT_READINESS_V1=NOT_INACTIVE")
+                return
+            }
+            if (args[0] == "deployment-audit-health-v1") {
+                if (controls?.snapshot?.value?.state in setOf(RunState.IDLE, RunState.ENDED)) {
+                    val value = runCatching {
+                        val audit = (application as HarnessApplication).audit
+                        DeploymentAuditHealth.encode(audit.sessionSummaries()) { id -> audit.exportMetadata(setOf(id)) }
+                    }.getOrDefault("READ_FAILED")
+                    writer.println("MOBILEHARNESS_DEPLOYMENT_AUDIT_HEALTH_V1=$value")
+                } else writer.println("MOBILEHARNESS_DEPLOYMENT_AUDIT_HEALTH_V1=NOT_INACTIVE")
+                return
+            }
+            if (args[0] == "deployment-observation-diagnostic-v1") {
+                if (controls?.snapshot?.value?.state in setOf(RunState.IDLE, RunState.ENDED)) {
+                    val value = lastLaunchObservationDiagnostic?.let { JSONObject(it).toString() }
+                        ?: "NO_COMPLETED_HANDSHAKE"
+                    writer.println("MOBILEHARNESS_DEPLOYMENT_OBSERVATION_DIAGNOSTIC_V1=$value")
+                } else writer.println("MOBILEHARNESS_DEPLOYMENT_OBSERVATION_DIAGNOSTIC_V1=NOT_INACTIVE")
+                return
+            }
+            if (args[0] == "deployment-observation-failure-v1") {
+                if (controls?.snapshot?.value?.state in setOf(RunState.IDLE, RunState.ENDED)) {
+                    val value = lastObservationFailureDiagnostic?.let { JSONObject(it).toString() }
+                        ?: "NO_OBSERVATION_FAILURE"
+                    writer.println("MOBILEHARNESS_DEPLOYMENT_OBSERVATION_FAILURE_V1=$value")
+                } else writer.println("MOBILEHARNESS_DEPLOYMENT_OBSERVATION_FAILURE_V1=NOT_INACTIVE")
+                return
+            }
+        }
+        super.dump(fd, writer, args)
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         refreshLanguage()
@@ -249,6 +366,8 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
         captureGeneration.incrementAndGet()
         lastFrame = null
         if (options == null) return
+        lastLaunchObservationDiagnostic = null
+        lastObservationFailureDiagnostic = null
         val home = if (options.startMode == StartMode.HOME_AUTO) {
             options.homePackage.takeIf { it.isNotBlank() && it == options.initialPackage && !AppChannels.isHarnessPackage(it) }
                 ?: throw deviceFailure("AUTHORIZATION_UNAVAILABLE")
@@ -352,6 +471,9 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
     }
 
     private suspend fun awaitLaunchedForeground(launch: LaunchObservation) {
+        val diagnostic = if (BuildConfig.DEPLOYMENT_MEASUREMENT_ENABLED)
+            LaunchObservationDiagnostic(SystemClock.uptimeMillis()) else null
+        var diagnosticOutcome = LaunchObservationDiagnostic.Outcome.GUARD_FAILED
         try {
             withTimeout(3_000) {
                 var stableSamples = 0
@@ -363,9 +485,16 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
                         sessionScope !== launch.scope || controls !== launch.owner || !captureAllowed() ||
                         inputInFlight || captureOperation != null ||
                         (!overlayStopAvailable && !notificationControlAvailable)) {
+                        diagnosticOutcome = LaunchObservationDiagnostic.Outcome.INVALIDATED
                         throw deviceFailure("AUTHORIZATION_UNAVAILABLE")
                     }
                     val current = observationPackageOrNull()
+                    diagnostic?.sample(when (current) {
+                        launch.target -> LaunchObservationDiagnostic.PackageRelation.TARGET
+                        launch.source -> LaunchObservationDiagnostic.PackageRelation.SOURCE
+                        null -> LaunchObservationDiagnostic.PackageRelation.UNAVAILABLE
+                        else -> LaunchObservationDiagnostic.PackageRelation.OTHER_AUTHORIZED
+                    }, SystemClock.uptimeMillis())
                     if (current == launch.target) {
                         val now = SystemClock.uptimeMillis()
                         if (stableSamples == 0) targetSince = now
@@ -373,17 +502,37 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
                         // frames alone produced a transitional PNG on the Pixel 4. Keep
                         // checking ownership every frame through a bounded settling window;
                         // take only the one requested screenshot after this handshake.
-                        if (++stableSamples >= 3 && now - targetSince >= 750) return@withTimeout
+                        if (++stableSamples >= 3 && now - targetSince >= 750) {
+                            diagnosticOutcome = LaunchObservationDiagnostic.Outcome.READY
+                            return@withTimeout
+                        }
                     } else {
                         stableSamples = 0
                         targetSince = 0L
-                        if (current != null && current != launch.source) throw deviceFailure("SCREENSHOT_FAILED")
+                        if (current != null && current != launch.source) {
+                            diagnosticOutcome = LaunchObservationDiagnostic.Outcome.UNEXPECTED_AUTHORIZED_PACKAGE
+                            throw deviceFailure("SCREENSHOT_FAILED")
+                        }
                     }
+                    diagnostic?.frameWaitStarted()
                     awaitDisplayFrame()
+                    diagnostic?.frameWaitCompleted()
                 }
             }
         } catch (_: TimeoutCancellationException) {
+            diagnosticOutcome = LaunchObservationDiagnostic.Outcome.TIMEOUT
             throw deviceFailure("SCREENSHOT_FAILED")
+        } catch (cancelled: CancellationException) {
+            diagnosticOutcome = LaunchObservationDiagnostic.Outcome.CANCELLED
+            throw cancelled
+        } catch (failure: RunFailure) {
+            if (failure.executionReason == ExecutionFailureReason.INPUT_APP_NOT_AUTHORIZED)
+                diagnosticOutcome = LaunchObservationDiagnostic.Outcome.UNAUTHORIZED_PACKAGE
+            throw failure
+        } finally {
+            diagnostic?.snapshot(diagnosticOutcome, SystemClock.uptimeMillis())?.let {
+                lastLaunchObservationDiagnostic = it
+            }
         }
         if (pendingLaunch === launch) pendingLaunch = null
     }
@@ -391,29 +540,65 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
     private fun ticketCurrent(ticket: CaptureTicket): Boolean =
         captureOperation == ticket.operation && captureGeneration.get() == ticket.generation && captureAllowed()
 
+    /** Hot encoding checks use only in-process state; no system service/window queries per write. */
+    private fun captureEncodingInvalid(ticket: CaptureTicket, active: Boolean): Boolean =
+        !active || captureOperation != ticket.operation || captureGeneration.get() != ticket.generation ||
+            !captureGate.get() || !connected || sessionScope == null || sensitivePageVisible
+
+    /** Only the encoding owner closes this buffer, after native compress has actually returned. */
+    private class CapturePngBuffer : ByteArrayOutputStream() {
+        override fun close() {
+            buf.fill(0)
+            reset()
+            super.close()
+        }
+    }
+
     override suspend fun observe(): ScreenFrame = withContext(Dispatchers.Main.immediate) {
         requireCaptureAllowed()
         if (observationBusy || captureOperation != null || inputInFlight) throw deviceFailure("SCREENSHOT_FAILED")
         observationBusy = true
+        val diagnostic = if (BuildConfig.DEPLOYMENT_MEASUREMENT_ENABLED)
+            ObservationFailureDiagnostic(SystemClock.uptimeMillis()) else null
         try {
             // startActivity returning confirms native dispatch, not that the new window is ready.
             // Wait before freezing the screenshot's package; never retry a screenshot on mismatch.
-            pendingLaunch?.let { awaitLaunchedForeground(it) }
+            pendingLaunch?.let {
+                diagnostic?.enter(ObservationFailureDiagnostic.Stage.LAUNCH_HANDSHAKE, SystemClock.uptimeMillis())
+                awaitLaunchedForeground(it)
+            }
+            diagnostic?.enter(ObservationFailureDiagnostic.Stage.PACKAGE_CHECK, SystemClock.uptimeMillis())
             val observedPackage = requireObservationPackage()
+            diagnostic?.enter(ObservationFailureDiagnostic.Stage.GEOMETRY_CHECK, SystemClock.uptimeMillis())
             val ticket = CaptureTicket(captureOrdinal.incrementAndGet(), captureGeneration.get(), geometry(), observedPackage)
             captureOperation = ticket.operation
             lastFrame = null
-            overlay?.setCaptureHidden(true)
+            overlay?.let {
+                diagnostic?.overlayHideStarted(SystemClock.uptimeMillis())
+                it.setCaptureHidden(true)
+                diagnostic?.overlayHideReturned()
+            }
             try {
                 withTimeout(5_000) {
-                    // Let the hidden overlay be removed from the compositor; never crop or paint over pixels.
+                    // Observe the first frame after hiding. Once the overlay is invisible,
+                    // some OEMs stop its subsequent Choreographer callbacks. Allow a bounded,
+                    // cancellable settling interval before validating the requested capture.
+                    diagnostic?.frameStarted(first = true, nowMs = SystemClock.uptimeMillis())
                     awaitDisplayFrame()
-                    awaitDisplayFrame()
+                    diagnostic?.frameCompleted(first = true)
+                    diagnostic?.enter(ObservationFailureDiagnostic.Stage.OVERLAY_SETTLE, SystemClock.uptimeMillis())
+                    val refreshRateHz = runCatching {
+                        getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate
+                    }.getOrNull()
+                    OverlayCaptureSettling.await(refreshRateHz)
+                    diagnostic?.enter(ObservationFailureDiagnostic.Stage.POST_HIDE_VALIDATION, SystemClock.uptimeMillis())
                     if (!ticketCurrent(ticket)) throw deviceFailure("SCREENSHOT_FAILED")
                     requireObservationPackage(ticket.packageName)
+                    diagnostic?.captureStarted(SystemClock.uptimeMillis())
                     screenshot(ticket)
                 }
             } catch (_: TimeoutCancellationException) {
+                diagnostic?.timedOut()
                 throw deviceFailure("SCREENSHOT_FAILED")
             } finally {
                 if (captureOperation == ticket.operation) {
@@ -422,6 +607,18 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
                     refreshReadiness()
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            val code = when ((failure as? RunFailure)?.code) {
+                "SCREENSHOT_FAILED" -> ObservationFailureDiagnostic.Failure.SCREENSHOT_FAILED
+                "AUTHORIZATION_UNAVAILABLE" -> ObservationFailureDiagnostic.Failure.AUTHORIZATION_UNAVAILABLE
+                else -> ObservationFailureDiagnostic.Failure.OTHER_FAILURE
+            }
+            diagnostic?.snapshot(code, SystemClock.uptimeMillis())?.let {
+                lastObservationFailureDiagnostic = it
+            }
+            throw failure
         } finally {
             observationBusy = false
         }
@@ -437,48 +634,104 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
     }
 
     private suspend fun screenshot(ticket: CaptureTicket): ScreenFrame = suspendCancellableCoroutine { continuation ->
+        var requestSpan: MeasureSpan? = null
+        val deploymentCapture = DeploymentProbe.beginOwned(DeploymentWorkKind.CAPTURE)?.let(::DeploymentCaptureRetirement)
+        val deploymentRoutes = DeploymentRuntimeSelection.captureRouteOwner()
+        val encodingMode = if (BuildConfig.DEBUG) diagnosticPngMode ?: PngEncodingDefaults.productionMode
+            else DeploymentRuntimeSelection.currentPngMode
         try {
             val requestedUptimeMs = SystemClock.uptimeMillis()
+            requestSpan = PerformanceMarkers.begin(MeasureStage.CAPTURE_REQUEST)
             takeScreenshot(Display.DEFAULT_DISPLAY, Dispatchers.Default.asExecutor(), object : TakeScreenshotCallback {
                 override fun onSuccess(screenshot: ScreenshotResult) {
+                    PerformanceMarkers.end(requestSpan)
+                    PerformanceMarkers.mark(MeasureStage.CAPTURE_CALLBACK)
                     val buffer = screenshot.hardwareBuffer
                     var wrapped: Bitmap? = null
                     var software: Bitmap? = null
                     var encoded: ByteArray? = null
+                    val observer = if (BuildConfig.DEBUG) diagnosticObserver else null
                     try {
                         // The captured buffer already has its pixels. Restore the user's stop entry
                         // before doing PNG conversion; a late callback cannot reveal a newer capture.
                         onMain { if (captureOperation == ticket.operation) overlay?.setCaptureHidden(false) }
-                        if (!continuation.isActive || !ticketCurrent(ticket)) return
+                        if (!continuation.isActive || !ticketCurrent(ticket)) throw CancellationException("CAPTURE_RETIRED")
                         val hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
                             ?: throw deviceFailure("SCREENSHOT_FAILED")
                         wrapped = hardware
-                        val pixels = hardware.copy(Bitmap.Config.ARGB_8888, false)
-                            ?: throw deviceFailure("SCREENSHOT_FAILED")
+                        val pixels = PerformanceMarkers.measure(MeasureStage.PIXEL_COPY) {
+                            hardware.copy(Bitmap.Config.ARGB_8888, false) ?: throw deviceFailure("SCREENSHOT_FAILED")
+                        }
                         software = pixels
+                        if (captureEncodingInvalid(ticket, continuation.isActive)) throw CancellationException("CAPTURE_RETIRED")
                         if (pixels.width != ticket.geometry.width || pixels.height != ticket.geometry.height) {
                             throw deviceFailure("SCREENSHOT_FAILED")
                         }
-                        val png = ByteArrayOutputStream().use { output ->
-                            if (!pixels.compress(Bitmap.CompressFormat.PNG, 100, output)) throw deviceFailure("SCREENSHOT_FAILED")
-                            output.toByteArray()
-                        }
-                        if (BuildConfig.DEBUG) diagnosticObserver?.let { observer ->
-                            runCatching { observer.imageEncoded(pixels, png, screenshot.timestamp, requestedUptimeMs) }
+                        val png = PerformanceMarkers.measure(MeasureStage.PNG_COMPLETE) {
+                            CapturePngBuffer().use { output ->
+                                val cancellable = CapturePngOutputStream(output) {
+                                    if (BuildConfig.DEBUG) runCatching { observer?.pngWriteCheckpoint() }
+                                    captureEncodingInvalid(ticket, continuation.isActive)
+                                }
+                                var encodingResult: PngEncodingResult? = null
+                                try {
+                                    if (BuildConfig.DEBUG) runCatching { observer?.pngEncodingStarted() }
+                                    PerformanceMarkers.measure(MeasureStage.PNG_ENCODE) {
+                                        if (captureEncodingInvalid(ticket, continuation.isActive)) {
+                                            throw CancellationException("CAPTURE_RETIRED")
+                                        }
+                                        val result = CapturePngEncoder.encode(pixels, cancellable,
+                                            { captureEncodingInvalid(ticket, continuation.isActive) }, encodingMode,
+                                            onRouteSelected = { route ->
+                                                if (BuildConfig.DEBUG) runCatching { observer?.pngEncodingSelected(route) }
+                                            }, onCompleted = { encodingResult = it })
+                                        if (BuildConfig.DEBUG) runCatching { observer?.pngEncodingResult(result) }
+                                        // Android may clear the write exception and return false. Only
+                                        // an actually rejected/retired capture is cancellation; a normal
+                                        // compress failure remains a device error. Never copy a partial PNG.
+                                        if (result.status == PngEncodingStatus.CANCELLED || cancellable.hasRejected)
+                                            throw CancellationException("CAPTURE_RETIRED")
+                                        if (result.status != PngEncodingStatus.ENCODED) throw deviceFailure("SCREENSHOT_FAILED")
+                                        if (captureEncodingInvalid(ticket, continuation.isActive)) throw CancellationException("CAPTURE_RETIRED")
+                                    }
+                                } finally {
+                                    val ownerInvalid = cancellable.hasRejected || captureEncodingInvalid(ticket, continuation.isActive)
+                                    val result = encodingResult?.withOwnerInvalidated(ownerInvalid)
+                                    if (result != null && deploymentRoutes?.isOpen == true) deploymentRoutes.record(result)
+                                    if (BuildConfig.DEBUG) runCatching {
+                                        observer?.pngEncodingFinished(
+                                            ownerInvalid || result?.status == PngEncodingStatus.CANCELLED,
+                                            result?.codecEncoded == true,
+                                            cancellable.hasRejected,
+                                            result?.codecReturned == true,
+                                            result?.controlledExceptionCaught == true,
+                                        )
+                                    }
+                                }
+                                if (captureEncodingInvalid(ticket, continuation.isActive)) throw CancellationException("CAPTURE_RETIRED")
+                                PerformanceMarkers.measure(MeasureStage.PNG_OUTPUT_COPY) { output.toByteArray() }
+                            }
                         }
                         encoded = png
-                        if (!continuation.isActive || !ticketCurrent(ticket)) {
-                            png.fill(0)
-                            return
+                        if (captureEncodingInvalid(ticket, continuation.isActive)) {
+                            throw CancellationException("CAPTURE_RETIRED")
+                        }
+                        if (BuildConfig.DEBUG) runCatching {
+                            observer?.imageEncoded(pixels, png, screenshot.timestamp, requestedUptimeMs)
+                        }
+                        if (captureEncodingInvalid(ticket, continuation.isActive)) {
+                            throw CancellationException("CAPTURE_RETIRED")
                         }
                         val width = pixels.width
                         val height = pixels.height
                         // Final package check is on Main. Whole-display capture remains a best-
                         // effort package boundary, not a promise that foreign overlays cannot appear.
-                        mainHandler.post {
+                        deploymentCapture?.expectDelivery()
+                        val posted = try { mainHandler.post {
                             try {
                                 if (!continuation.isActive || !ticketCurrent(ticket)) {
                                     png.fill(0)
+                                    if (continuation.isActive) continuation.cancel(CancellationException("CAPTURE_RETIRED"))
                                     return@post
                                 }
                                 if (geometry() != ticket.geometry) throw deviceFailure("SCREENSHOT_FAILED")
@@ -490,9 +743,21 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
                                 png.fill(0)
                                 if (continuation.isActive) continuation.resumeWithException(
                                     (failure as? RunFailure) ?: deviceFailure("SCREENSHOT_FAILED"))
+                            } finally {
+                                deploymentCapture?.deliveryDone()
                             }
+                        } } catch (failure: Exception) {
+                            deploymentCapture?.deliveryDone()
+                            throw failure
+                        }
+                        if (!posted) {
+                            deploymentCapture?.deliveryDone()
+                            throw deviceFailure("SCREENSHOT_FAILED")
                         }
                         encoded = null // The posted finalizer now owns the short-lived PNG.
+                    } catch (cancelled: CancellationException) {
+                        encoded?.fill(0)
+                        if (continuation.isActive) continuation.cancel(cancelled)
                     } catch (_: Exception) {
                         encoded?.fill(0)
                         if (continuation.isActive) continuation.resumeWithException(deviceFailure("SCREENSHOT_FAILED"))
@@ -500,16 +765,24 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
                         software?.recycle()
                         wrapped?.recycle()
                         buffer.close()
+                        if (BuildConfig.DEBUG) runCatching { observer?.screenshotResourcesReleased() }
+                        deploymentCapture?.resourcesDone()
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    // Includes screenshot-rate limits: fail explicitly, with no automatic retry.
-                    if (continuation.isActive) continuation.resumeWithException(deviceFailure("SCREENSHOT_FAILED"))
+                    try {
+                        PerformanceMarkers.end(requestSpan, MeasureStatus.FAILED)
+                        PerformanceMarkers.mark(MeasureStage.CAPTURE_CALLBACK)
+                        // Includes screenshot-rate limits: fail explicitly, with no automatic retry.
+                        if (continuation.isActive) continuation.resumeWithException(deviceFailure("SCREENSHOT_FAILED"))
+                    } finally { deploymentCapture?.resourcesDone() }
                 }
             })
         } catch (_: Exception) {
+            PerformanceMarkers.end(requestSpan, MeasureStatus.FAILED)
             if (continuation.isActive) continuation.resumeWithException(deviceFailure("SCREENSHOT_FAILED"))
+            deploymentCapture?.resourcesDone()
         }
     }
 
@@ -523,7 +796,7 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
         assertDispatchAllowed(frame, canDispatch)
         val currentPackage = requireObservationPackage()
         val scope = sessionScope ?: throw deviceFailure("AUTHORIZATION_UNAVAILABLE")
-        if (currentPackage == scope.home && action.name !in setOf("launch_app", "press_key", "wait", "finish")) {
+        if (currentPackage == scope.home && !ActionPackagePolicy.allowsHomeAction(action.name)) {
             throw deviceFailure("INPUT_FAILED")
         }
         val phase = controls?.snapshot?.value?.phase
@@ -532,26 +805,26 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
         }
         when (action.name) {
             "tap" -> {
-                assertCurrentPackageAllowed(allowedPackages)
+                assertCurrentPackageAllowed(allowedPackages, action.name)
                 val x = pixel(action, "x", frame.width)
                 val y = pixel(action, "y", frame.height)
-                clearOverlayForGesture(x, y, x, y, frame, allowedPackages, canDispatch)
+                clearOverlayForGesture(x, y, x, y, frame, allowedPackages, canDispatch, action.name)
                 gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 100, frame, canDispatch)
             }
             "long_press" -> {
-                assertCurrentPackageAllowed(allowedPackages)
+                assertCurrentPackageAllowed(allowedPackages, action.name)
                 val x = pixel(action, "x", frame.width)
                 val y = pixel(action, "y", frame.height)
-                clearOverlayForGesture(x, y, x, y, frame, allowedPackages, canDispatch)
+                clearOverlayForGesture(x, y, x, y, frame, allowedPackages, canDispatch, action.name)
                 gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, integer(action, "duration_ms").toLong(), frame, canDispatch)
             }
             "swipe" -> {
-                assertCurrentPackageAllowed(allowedPackages)
+                assertCurrentPackageAllowed(allowedPackages, action.name)
                 val x1 = pixel(action, "from_x", frame.width)
                 val y1 = pixel(action, "from_y", frame.height)
                 val x2 = pixel(action, "to_x", frame.width)
                 val y2 = pixel(action, "to_y", frame.height)
-                clearOverlayForGesture(x1, y1, x2, y2, frame, allowedPackages, canDispatch)
+                clearOverlayForGesture(x1, y1, x2, y2, frame, allowedPackages, canDispatch, action.name)
                 gesture(Path().apply { moveTo(x1.toFloat(), y1.toFloat()); lineTo(x2.toFloat(), y2.toFloat()) },
                     integer(action, "duration_ms").toLong(), frame, canDispatch)
             }
@@ -618,11 +891,13 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
         }
     }
 
-    private fun assertCurrentPackageAllowed(allowed: Set<String>) {
+    private fun assertCurrentPackageAllowed(allowed: Set<String>, action: String = "input_text") {
         val root = rootInActiveWindow ?: throw deviceFailure("AUTHORIZATION_UNAVAILABLE")
         try {
             val current = root.packageName?.toString()
-            if (AppChannels.isHarnessPackage(current) || current !in allowed || current !in sessionScope?.allowed.orEmpty()) {
+            val scope = sessionScope ?: throw deviceFailure("AUTHORIZATION_UNAVAILABLE")
+            if (AppChannels.isHarnessPackage(current) ||
+                !ActionPackagePolicy.allowsInput(current, action, allowed, scope.allowed, scope.home)) {
                 throw deviceFailure("AUTHORIZATION_UNAVAILABLE", ExecutionFailureReason.INPUT_APP_NOT_AUTHORIZED)
             }
         } finally { root.recycle() }
@@ -631,6 +906,7 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
     private suspend fun clearOverlayForGesture(
         x1: Int, y1: Int, x2: Int, y2: Int,
         frame: ScreenFrame, allowedPackages: Set<String>, canDispatch: () -> Boolean,
+        action: String,
     ) {
         val panel = overlay ?: return
         if (!panel.conflictsWithGesture(x1, y1, x2, y2)) return
@@ -643,7 +919,7 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
         awaitDisplayFrame()
         // Takeover, rotation, or another capture may have invalidated this action during layout.
         assertDispatchAllowed(frame, canDispatch)
-        assertCurrentPackageAllowed(allowedPackages)
+        assertCurrentPackageAllowed(allowedPackages, action)
         if (panel !== overlay || panel.conflictsWithGesture(x1, y1, x2, y2)) {
             throw deviceFailure("INPUT_FAILED", ExecutionFailureReason.OVERLAY_TARGET_BLOCKED)
         }
@@ -668,6 +944,7 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
                 private fun settle(status: String, gestureDescription: GestureDescription) {
                     // Duplicate/late callbacks can never clear a newer input's barrier.
                     if (!settleNative()) return
+                    DeploymentProbe.emit(DeploymentPoint.NATIVE_TERMINAL)
                     if (BuildConfig.DEBUG) diagnosticObserver?.let { observer ->
                         runCatching { observer.gestureTerminal(gestureDescription, status) }
                     }
@@ -683,13 +960,13 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
                     runCatching { observer.gestureDispatch(description, frame) }
                 }
                 if (!dispatchGesture(description, callback, mainHandler)) {
-                    settleNative()
+                    if (settleNative()) DeploymentProbe.emit(DeploymentPoint.NATIVE_TERMINAL)
                     if (continuation.isActive) continuation.resumeWithException(
                         deviceFailure("INPUT_FAILED", ExecutionFailureReason.GESTURE_NOT_DISPATCHED))
                     notifyInputSettled()
                 }
             } catch (_: SecurityException) {
-                settleNative()
+                if (settleNative()) DeploymentProbe.emit(DeploymentPoint.NATIVE_TERMINAL)
                 if (continuation.isActive) continuation.resumeWithException(deviceFailure("AUTHORIZATION_UNAVAILABLE"))
                 notifyInputSettled()
             } catch (_: Exception) {
@@ -742,6 +1019,7 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
         } catch (_: Exception) { throw deviceFailure("INPUT_FAILED", ExecutionFailureReason.INPUT_RESULT_UNKNOWN)
         } finally {
             nativeInput.set(false)
+            DeploymentProbe.emit(DeploymentPoint.NATIVE_TERMINAL)
             notifyInputSettled()
         }
     }
@@ -768,30 +1046,7 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
         floor(integer(action, key).toDouble() * dimension / 1000.0).toInt()
 
     private fun validateArguments(action: PhoneAction) {
-        val required = when (action.name) {
-            "tap" -> setOf("x", "y")
-            "long_press" -> setOf("x", "y", "duration_ms")
-            "swipe" -> setOf("from_x", "from_y", "to_x", "to_y", "duration_ms")
-            "input_text" -> setOf("text")
-            "press_key" -> setOf("key")
-            "launch_app" -> setOf("package_name")
-            "wait" -> setOf("duration_ms")
-            "finish" -> setOf("outcome", "message")
-            else -> throw deviceFailure("INPUT_FAILED")
-        }
-        if (action.arguments.keys != required) throw deviceFailure("INPUT_FAILED")
-        for (key in required.filter { it == "x" || it == "y" || it.endsWith("_x") || it.endsWith("_y") }) {
-            if (integer(action, key) !in 0..999) throw deviceFailure("INPUT_FAILED")
-        }
-        if ("duration_ms" in required) {
-            val minimum = if (action.name == "long_press") 300 else 100
-            if (integer(action, "duration_ms") !in minimum..2000) throw deviceFailure("INPUT_FAILED")
-        }
-        if (action.name == "input_text" && action.arguments["text"] !is String) throw deviceFailure("INPUT_FAILED")
-        if (action.name == "press_key" && action.arguments["key"] !in setOf("back", "home", "enter")) throw deviceFailure("INPUT_FAILED")
-        if (action.name == "launch_app" && (action.arguments["package_name"] as? String).isNullOrBlank()) throw deviceFailure("INPUT_FAILED")
-        if (action.name == "finish" && (action.arguments["outcome"] !in setOf("completed", "unable") ||
-                (action.arguments["message"] as? String).isNullOrBlank())) throw deviceFailure("INPUT_FAILED")
+        if (!ActionContract.validForExecution(action)) throw deviceFailure("INPUT_FAILED")
     }
 
     override fun showState(snapshot: RunSnapshot) {
@@ -823,27 +1078,47 @@ class HarnessAccessibilityService : AccessibilityService(), PhonePort {
     }
 
     private fun handlePanelCommand(command: ControlCommand) =
-        handleNotificationCommand(displayed.sessionId, stateToken, command.wire)
+        handleNotificationCommand(displayed.sessionId, stateToken, command.wire, DeploymentSource.OVERLAY)
 
-    internal fun handleNotificationCommand(taskId: String, token: String, wire: String) {
+    internal fun handleNotificationCommand(taskId: String, token: String, wire: String,
+        source: DeploymentSource = DeploymentSource.NOTIFICATION, receivedUptimeMs: Long? = null) {
         onMain {
             val current = controls?.snapshot?.value ?: return@onMain
             val command = ControlCommand.entries.firstOrNull { it.wire == wire } ?: return@onMain
             if (taskId != current.sessionId || token != stateToken || current != displayed || command !in allowedCommands(current)) return@onMain
             when (command) {
-                ControlCommand.TAKEOVER -> controls?.takeover()
-                ControlCommand.STOP -> controls?.stop()
+                ControlCommand.TAKEOVER -> {
+                    recordNotificationInput(command, source, receivedUptimeMs)
+                    controls?.takeover()
+                }
+                ControlCommand.STOP -> {
+                    recordNotificationInput(command, source, receivedUptimeMs)
+                    controls?.stop()
+                }
                 ControlCommand.RECHECK -> controls?.recheck()
                 ControlCommand.RETRY -> if (deviceUnlocked() && !sensitivePageVisible && !competingServiceEnabled) controls?.retry()
                 ControlCommand.RETURN -> {
                     if (!deviceUnlocked() || sensitivePageVisible || competingServiceEnabled ||
                         current.handoffUsed || consumedReturnToken == token) return@onMain
                     consumedReturnToken = token
+                    recordNotificationInput(command, source, receivedUptimeMs)
                     controls?.giveBack()
                 }
                 ControlCommand.OPEN -> openApplication()
             }
         }
+    }
+
+    private fun recordNotificationInput(command: ControlCommand, source: DeploymentSource, receivedUptimeMs: Long?) {
+        if (source != DeploymentSource.NOTIFICATION || !DeploymentProbe.isActive) return
+        val kind = when (command) {
+            ControlCommand.TAKEOVER -> DeploymentControl.TAKEOVER
+            ControlCommand.RETURN -> DeploymentControl.RETURN
+            ControlCommand.STOP -> DeploymentControl.STOP
+            else -> DeploymentControl.NONE
+        }
+        if (kind != DeploymentControl.NONE) DeploymentProbe.emit(DeploymentPoint.CONTROL_INPUT,
+            control = kind, source = source, inputUptimeMs = receivedUptimeMs)
     }
 
     private fun createNotificationChannel() {

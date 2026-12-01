@@ -23,7 +23,7 @@
   ],
   "specification_document": {
     "path": "docs/MODEL_ADAPTER_AND_PROMPT_VERSIONS.md",
-    "sha256": "b8ed7dd7c4d3dd86be2ede409f6e99caed195fb017e8e20056f5854e36115568"
+    "sha256": "f4de4abf436f469bf60bba9e23dc543dbde7030e587299aa47347b0d5fcc071e"
   },
   "validation": {
     "standard": "JSON Schema Draft 2020-12",
@@ -136,8 +136,8 @@
     },
     {
       "path": "request-profiles.json",
-      "bytes": 2719,
-      "sha256": "1e5436f4ae0c98d215496fd6b28502e1a0a3483f0be6fd448c2791cdd3906289"
+      "bytes": 2679,
+      "sha256": "af53c851e5458db9fbc1804d1d26c6027c5829d1fe274b2ee45fa20aa7d4b7ee"
     },
     {
       "path": "VALIDATION.md",

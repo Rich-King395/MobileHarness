@@ -35,6 +35,9 @@ jobs:
       - name: Check tracked sensitive files and recognizable secrets
         run: python -B tools/ci/check_sensitive_files.py
 
+      - name: Check publication boundary and model service defaults
+        run: python -B tools/ci/check_public_scope.py
+
       - name: Verify frozen prompts
         run: python -B tools/ci/check_prompt_integrity.py
 
@@ -77,10 +80,10 @@ jobs:
             exit 1
           fi
           "$sdkmanager" --licenses > /dev/null < <(yes)
-          "$sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' --channel=0
+          "$sdkmanager" --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;3.31.6' --channel=0
 
-      - name: Build debug APK and run JVM tests
-        run: ./gradlew --console=plain --no-daemon --no-configuration-cache :app:testDebugUnitTest :app:assembleDebug
+      - name: Build development and measurement APKs and run JVM tests
+        run: ./gradlew --console=plain --no-daemon --no-configuration-cache :app:testDebugUnitTest :app:testDeploymentUnitTest :app:assembleDebug :app:assembleDeployment :app:processDeploymentPublicMainManifest :app:compileDeploymentPublicKotlin
 
       - name: Save synthetic unit test reports
         if: ${{ !cancelled() }}
@@ -90,5 +93,7 @@ jobs:
           path: |
             android-app/app/build/test-results/testDebugUnitTest/*.xml
             android-app/app/build/reports/tests/testDebugUnitTest/**
+            android-app/app/build/test-results/testDeploymentUnitTest/*.xml
+            android-app/app/build/reports/tests/testDeploymentUnitTest/**
           if-no-files-found: ignore
           retention-days: 7

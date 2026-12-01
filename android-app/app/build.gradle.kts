@@ -19,7 +19,7 @@ val releaseSigningReady = releaseCredentials.all { !it.isNullOrBlank() }
 check(releaseCredentials.all { it == null } || releaseSigningReady) {
     "Incomplete release signing environment. Use tools/Invoke-ReleaseBuild.ps1."
 }
-val releasePackagingTasks = setOf("packageRelease", "signReleaseBundle", "bundleRelease", "assembleRelease")
+val releasePackagingTasks = setOf("packageRelease", "signReleaseBundle", "bundleRelease", "assembleRelease", "packageDeploymentPublic", "signDeploymentPublicBundle", "bundleDeploymentPublic", "assembleDeploymentPublic")
 check(releaseSigningReady || gradle.startParameter.taskNames.none { it.substringAfterLast(':') in releasePackagingTasks }) {
     "Release signing is unavailable. Use tools/Invoke-ReleaseBuild.ps1; no debug-key fallback is allowed."
 }
@@ -37,13 +37,18 @@ if (releaseSigningReady) {
 android {
     namespace = "org.mobileharness.app"
     compileSdk = 36
+    ndkVersion = "30.0.16248370"
     defaultConfig {
         applicationId = "org.mobileharness.app"
         minSdk = 30
         targetSdk = 36
-        versionCode = 22
-        versionName = "0.10.0"
+        versionCode = 23
+        versionName = "0.11.0"
         testInstrumentationRunner = "org.mobileharness.app.LiveServiceTestRunner"
+        // Ordinary installations never activate the isolated performance recorder.
+        buildConfigField("boolean", "MEASUREMENT_ENABLED", "false")
+        buildConfigField("boolean", "DEPLOYMENT_MEASUREMENT_ENABLED", "false")
+        ndk { abiFilters += "arm64-v8a" }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -68,8 +73,57 @@ android {
             isDebuggable = false
             if (releaseSigningReady) signingConfig = signingConfigs.getByName("localRelease")
         }
+        create("measurement") {
+            // Copy the actual shipping build settings, including its current
+            // minify=false policy. Do not conflate enabling R8 with measurement.
+            initWith(getByName("release"))
+            applicationIdSuffix = ".measurement"
+            versionNameSuffix = "-measurement"
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "MEASUREMENT_ENABLED", "true")
+        }
+        create("deployment") {
+            // Keep the normal UI, service and runtime under shipping compiler settings.
+            // This local research package never uses the private release signing key.
+            initWith(getByName("release"))
+            applicationIdSuffix = ".deployment"
+            versionNameSuffix = "-deployment"
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "MEASUREMENT_ENABLED", "false")
+            buildConfigField("boolean", "DEPLOYMENT_MEASUREMENT_ENABLED", "true")
+        }
+    }
+    buildTypes.create("deploymentPublic") {
+        initWith(buildTypes.getByName("deployment"))
+        applicationIdSuffix = ".deployment.public"
+        versionNameSuffix = "-beta.1-deployment"
+        signingConfig = if (releaseSigningReady) signingConfigs.getByName("localRelease") else null
+        matchingFallbacks.clear()
+        matchingFallbacks += listOf("deployment", "release")
+    }
+    sourceSets.getByName("deploymentPublic") {
+        manifest.srcFile("src/deployment/AndroidManifest.xml")
+        kotlin.directories += "src/deployment/java"
+        res.srcDirs("src/deployment/res")
+    }
+    // Historical blocking adapters belong only to diagnostics and local tests.
+    // They are never compiled into release or the full-runtime deployment APK.
+    sourceSets {
+        getByName("debug").kotlin.directories += "src/diagnostic/java"
+        getByName("measurement").kotlin.directories += "src/diagnostic/java"
+        getByName("test").kotlin.directories += "src/diagnostic/java"
     }
     packaging.resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
+    }
 }
 
 // Public checkouts can sync and build debug without private credentials. A
@@ -88,6 +142,7 @@ kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 abstract class SyncPromptAssets : DefaultTask() {
     @get:InputDirectory abstract val source: DirectoryProperty
     @get:InputDirectory abstract val automaticSource: DirectoryProperty
+    @get:InputDirectory abstract val adapterSource: DirectoryProperty
     @get:OutputDirectory abstract val output: DirectoryProperty
     @get:Inject abstract val fs: FileSystemOperations
     @TaskAction fun sync() {
@@ -95,13 +150,23 @@ abstract class SyncPromptAssets : DefaultTask() {
             into(output)
             into("prompts/v1.1.0") { from(source) }
             into("prompts/v1.2.0") { from(automaticSource) }
+            into("prompts/adapters") { from(adapterSource) }
         }
     }
 }
 val syncPromptAssets = tasks.register<SyncPromptAssets>("syncPromptAssets") {
     source.set(rootProject.layout.projectDirectory.dir("../prompts/v1.1.0"))
     automaticSource.set(rootProject.layout.projectDirectory.dir("../prompts/v1.2.0"))
+    adapterSource.set(rootProject.layout.projectDirectory.dir("../prompts/adapters"))
     output.set(layout.buildDirectory.dir("generated/promptAssets"))
+}
+// AGP 9 only enables local unit tests for the tested build type (debug) by
+// default. Explicitly keep the same host-side suite for this isolated variant.
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("measurement")) { variant ->
+    variant.hostTests.getValue(com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE).enable = true
+}
+androidComponents.beforeVariants(androidComponents.selector().withBuildType("deployment")) { variant ->
+    variant.hostTests.getValue(com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE).enable = true
 }
 androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(syncPromptAssets, SyncPromptAssets::output)

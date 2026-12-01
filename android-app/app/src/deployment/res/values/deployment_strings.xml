@@ -1,0 +1,29 @@
+<resources>
+    <string name="deployment_title">Deployment measurement</string>
+    <string name="deployment_slot">Device slot</string>
+    <string name="deployment_encoder">PNG encoder</string>
+    <string name="deployment_encoder_system">System PNG</string>
+    <string name="deployment_encoder_fast">Fast lossless PNG</string>
+    <string name="deployment_mode">Measurement mode</string>
+    <string name="deployment_resource_mode">Resources</string>
+    <string name="deployment_handoff_mode">Handoff response</string>
+    <string name="deployment_idle_mode">Idle reference (30 seconds)</string>
+    <string name="deployment_recovery_mode">Recovery preparation resources</string>
+    <string name="deployment_idle_note">Opens Home, waits 10 seconds, then measures for 30 seconds. Leave the phone untouched.</string>
+    <string name="deployment_note">Arm a measurement, then start a task normally. Reports contain numeric measurements only.</string>
+    <string name="deployment_arm">Arm measurement</string>
+    <string name="deployment_finish">Finish measurement</string>
+    <string name="deployment_export">Export JSON</string>
+    <string name="deployment_back">Back to task</string>
+    <string name="deployment_unavailable">Measurement is unavailable in the current state.</string>
+    <string name="deployment_export_saved">Measurement exported.</string>
+    <string name="deployment_export_failed">Could not export the measurement.</string>
+    <string name="deployment_calibration_note">Check observer overhead without starting a task. Keep this page open.</string>
+    <string name="deployment_calibration_run">Calibrate observer</string>
+    <string name="deployment_supplement_calibration_run">Calibrate supplement observer</string>
+    <string name="deployment_calibration_export">Export calibration</string>
+    <string name="deployment_calibration_running">Calibrating… Keep this page open.</string>
+    <string name="deployment_calibration_ready">Calibration report ready.</string>
+    <string name="deployment_calibration_cancelled">Calibration cancelled. No partial report saved.</string>
+    <string name="deployment_calibration_failed">Calibration could not finish.</string>
+</resources>

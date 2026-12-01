@@ -5,7 +5,7 @@
   "validation_status": "specified_and_offline_checked_not_live_validated",
   "transport": {
     "protocol": "chat_completions",
-    "default_base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+    "default_base_url": "https://example.invalid/v1",
     "request_path": "/chat/completions",
     "credential_source": "encrypted_phone_library_selected_independently_per_role",
     "automatic_retries": 0,

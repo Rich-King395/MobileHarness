@@ -333,6 +333,132 @@ class CoordinatorRecoveryHarnessAcceptanceTest {
         }
     }
 
+    @Test fun originalContextResetReusesPlannerFallbackFrameWithoutAnotherInvalidationOrObservation() = runTest {
+        val f = originalResetBoundary(automaticRecovery = true)
+        val frame = f.gateway.planner.last().context.frames.last()
+        val observations = f.phone.observations
+        val cancellations = f.gateway.cancellations
+        f.plan(decision("FALLBACK")); runCurrent()
+        assertOriginalContextRestored(f)
+        assertSame(frame, f.gateway.gui.last().context.frame)
+        assertEquals(observations, f.phone.observations)
+        assertEquals(cancellations, f.gateway.cancellations)
+        f.answer(finish()); runCurrent()
+        assertClosed(f)
+    }
+
+    @Test fun originalContextResetAfterManualRetryUsesNewFrameAndNeverResendsPlannerTwo() = runTest {
+        val f = originalResetBoundary(automaticRecovery = false)
+        val oldPlanner = f.gateway.planner.last()
+        val oldFrame = oldPlanner.context.frames.last()
+        val observations = f.phone.observations
+        val cancellations = f.gateway.cancellations
+        f.coordinator.environmentUnavailable("SCREENSHOT_FAILED"); runCurrent()
+        assertEquals(RunState.BLOCKED, f.state.state)
+        assertFalse(f.phone.captureAllowed)
+        assertEquals(cancellations + 1, f.gateway.cancellations)
+        f.coordinator.retry(); runCurrent()
+        assertOriginalContextRestored(f)
+        assertEquals(observations + 1, f.phone.observations)
+        assertNotEquals(oldFrame.id, f.gateway.gui.last().context.frame.id)
+        assertEquals(cancellations + 1, f.gateway.cancellations)
+        val resumed = f.gateway.gui.last().context
+        oldPlanner.result.complete(decision("EXECUTE")); runCurrent()
+        assertSame(resumed, f.gateway.gui.last().context)
+        assertEquals(2, f.gateway.planner.size)
+        assertEquals(4, f.gateway.gui.size)
+        f.answer(finish()); runCurrent()
+        assertEquals(RunState.ENDED, f.state.state)
+        assertEquals("model_declared_complete", f.audit.end()["reason"])
+        assertFalse(f.phone.captureAllowed)
+        assertNull(f.phone.configured)
+    }
+
+    @Test fun originalContextResetAfterAutomaticFallbackKeepsDelayNewFrameAndSharedBudget() = runTest {
+        val f = originalResetBoundary(automaticRecovery = true)
+        val oldPlanner = f.gateway.planner.last()
+        val oldFrame = oldPlanner.context.frames.last()
+        val observations = f.phone.observations
+        val cancellations = f.gateway.cancellations
+        f.coordinator.environmentUnavailable("SCREENSHOT_FAILED"); runCurrent()
+        assertEquals(cancellations + 1, f.gateway.cancellations)
+        assertFalse(f.phone.captureAllowed)
+        advanceTimeBy(999); runCurrent()
+        assertEquals(observations, f.phone.observations)
+        assertEquals(3, f.gateway.gui.size)
+        advanceTimeBy(1); runCurrent()
+        assertOriginalContextRestored(f)
+        assertEquals(observations + 1, f.phone.observations)
+        assertNotEquals(oldFrame.id, f.gateway.gui.last().context.frame.id)
+        assertEquals(cancellations + 1, f.gateway.cancellations)
+        assertEquals(listOf("scheduled", "started"), f.audit.of("recovery").map { it["status"] })
+        assertTrue(f.audit.of("recovery").all { it["target"] == "OBSERVATION" && it["delay_ms"] == 1_000L })
+        val resumed = f.gateway.gui.last().context
+        oldPlanner.result.complete(decision("EXECUTE")); runCurrent()
+        assertSame(resumed, f.gateway.gui.last().context)
+        assertEquals(2, f.gateway.planner.size)
+        f.answer(finish()); runCurrent()
+        assertClosed(f)
+    }
+
+    @Test fun harnessOffContinueOriginalKeepsFreshReturnNoticeAndHistoryWithoutPlannerOrGoalInjection() = runTest {
+        val f = started(harness = false)
+        f.answer(tap("ORIGINAL_SUCCESS")); runCurrent()
+        val oldFrame = f.gateway.gui.last().context.frame
+        val observations = f.phone.observations
+        returned(f)
+        val resumed = f.gateway.gui.last().context
+        assertEquals(Phase.ORIGINAL, resumed.phase)
+        assertEquals(listOf("ORIGINAL_SUCCESS"), resumed.history.map { it.reply.callId })
+        assertEquals(1, resumed.returnNoticeIndex)
+        assertTrue(resumed.objective.isEmpty()); assertTrue(resumed.conditions.isEmpty())
+        assertNotEquals(oldFrame.id, resumed.frame.id)
+        assertEquals(observations + 1, f.phone.observations)
+        assertEquals(3, f.state.guiUsed)
+        assertEquals(30, f.state.budget)
+        assertEquals(0, f.state.plannerUsed)
+        assertTrue(f.gateway.planner.isEmpty())
+        assertAbsent(f.gateway.guiJson.last(), "REMAINING_OBJECTIVE", "VISIBLE_CONDITION", "CHECK_FINISH")
+        val notice = asset("gui/control.returned.txt")
+        assertEquals(1, f.gateway.guiJson.last()["messages"].asJsonArray.count { entry ->
+            val message = entry.asJsonObject
+            message["role"].asString == "user" && message["content"].isJsonPrimitive && message["content"].asString == notice
+        })
+        f.answer(finish()); runCurrent()
+        assertClosed(f)
+    }
+
+    private fun TestScope.originalResetBoundary(automaticRecovery: Boolean): Fixture {
+        val f = Fixture(backgroundScope)
+        f.coordinator.start(options().copy(automaticRecovery = automaticRecovery)); runCurrent()
+        f.answer(tap("ORIGINAL_SUCCESS")); runCurrent()
+        returned(f)
+        f.plan(decision("VERIFY")); runCurrent()
+        assertEquals(Phase.VERIFY, f.state.phase)
+        f.gateway.ignorePlannerCancellation.add(1)
+        f.answer(finish("unable", "CHECK_FINISH")); runCurrent()
+        assertEquals(2, f.state.plannerUsed)
+        assertEquals(3, f.state.guiUsed)
+        assertEquals("CHECK_REPORT", f.gateway.planner.last().context.checkReport)
+        assertTrue(f.gateway.planner.last().context.verificationFailed)
+        assertEquals("REMAINING_OBJECTIVE", f.gateway.gui.last().context.objective)
+        return f
+    }
+
+    private fun assertOriginalContextRestored(f: Fixture) {
+        val context = f.gateway.gui.last().context
+        assertEquals(Phase.ORIGINAL, context.phase)
+        assertEquals(listOf("ORIGINAL_SUCCESS"), context.history.map { it.reply.callId })
+        assertTrue(context.objective.isEmpty()); assertTrue(context.conditions.isEmpty())
+        assertEquals(1, context.returnNoticeIndex)
+        assertEquals(4, f.state.guiUsed)
+        assertEquals(2, f.state.plannerUsed)
+        assertEquals(30, f.state.budget)
+        assertTrue(f.state.handoffUsed)
+        assertEquals(1, f.phone.performed.size)
+        assertAbsent(f.gateway.guiJson.last(), "CHECK_FINISH", "CHECK_REPORT", "REMAINING_OBJECTIVE", "VISIBLE_CONDITION")
+    }
+
     private fun TestScope.started(harness: Boolean = true, budget: Int = 30) = Fixture(backgroundScope).also {
         it.coordinator.start(options(harness, budget)); runCurrent()
         assertEquals("1.2.0", it.gateway.gui.single().context.options.executionPolicyVersion)
@@ -386,8 +512,10 @@ class CoordinatorRecoveryHarnessAcceptanceTest {
         val plannerJson = mutableListOf<JsonObject>()
         val ignoreGuiCancellation = mutableSetOf<Int>()
         val ignorePlannerCancellation = mutableSetOf<Int>()
-        override fun preflightGui(context: GuiContext) { guiJson.add(StrictJson.parse(assembler.gui(context).toString(Charsets.UTF_8)).asJsonObject) }
-        override fun preflightPlanner(context: PlannerContext) { plannerJson.add(StrictJson.parse(assembler.planner(context).toString(Charsets.UTF_8)).asJsonObject) }
+        var cancellations = 0
+            private set
+        override suspend fun prepareGui(context: GuiContext) { guiJson.add(StrictJson.parse(assembler.gui(context).toString(Charsets.UTF_8)).asJsonObject) }
+        override suspend fun preparePlanner(context: PlannerContext) { plannerJson.add(StrictJson.parse(assembler.planner(context).toString(Charsets.UTF_8)).asJsonObject) }
         override suspend fun gui(context: GuiContext): GuiReply {
             val ordinal = gui.size
             val call = GuiCall(context).also(gui::add)
@@ -398,7 +526,7 @@ class CoordinatorRecoveryHarnessAcceptanceTest {
             val call = PlannerCall(context).also(planner::add)
             return if (ordinal in ignorePlannerCancellation) withContext(NonCancellable) { call.result.await() } else call.result.await()
         }
-        override fun cancelAll() = Unit
+        override fun cancelAll() { cancellations++ }
     }
     private class Phone : PhonePort {
         override var connected = true

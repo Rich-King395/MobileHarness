@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -18,10 +19,15 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import org.mobileharness.app.R
+import org.mobileharness.app.BuildConfig
 import org.mobileharness.app.core.RunSnapshot
 import org.mobileharness.app.core.RunState
 import org.mobileharness.app.ui.AppLanguage
 import org.mobileharness.app.ui.AppStrings
+import org.mobileharness.app.measurement.DeploymentControl
+import org.mobileharness.app.measurement.DeploymentPoint
+import org.mobileharness.app.measurement.DeploymentProbe
+import org.mobileharness.app.measurement.DeploymentSource
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -77,9 +83,35 @@ internal class OverlayControlPanel(
     private var snapshot = RunSnapshot()
     private var statusPresentation: Triple<String, Tone, Boolean>? = null
     private var preferredY = dp(140)
+    private var pendingControlUptimeMs: Long? = null
+    private var pendingTouchControl: ControlCommand? = null
 
     val available: Boolean get() = attached && !hiddenForCapture && root.isShown
     val installed: Boolean get() = attached && root.isAttachedToWindow
+
+    /** Privileged deployment smoke only: inject into our own button, never the target window. */
+    fun deploymentTouchControl(command: ControlCommand): String {
+        if (!BuildConfig.DEPLOYMENT_MEASUREMENT_ENABLED) return "DISABLED"
+        val button = if (command == ControlCommand.STOP) stop else primary
+        if (command !in setOf(ControlCommand.TAKEOVER, ControlCommand.RETURN, ControlCommand.STOP) || !available ||
+            button.tag != command || !button.isEnabled) return "NOT_READY"
+        if (!expanded) {
+            expanded = true
+            updateLayout()
+            return "WAIT_LAYOUT"
+        }
+        if (!button.isShown || button.width <= 0 || button.height <= 0) return "WAIT_LAYOUT"
+        val downTime = SystemClock.uptimeMillis()
+        val x = button.width / 2f
+        val y = button.height / 2f
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        val accepted = try { button.dispatchTouchEvent(down) } finally { down.recycle() }
+        if (!accepted) return "INPUT_REJECTED"
+        val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0)
+        return try {
+            if (button.dispatchTouchEvent(up)) "INPUT_SENT" else "INPUT_REJECTED"
+        } finally { up.recycle() }
+    }
 
     init {
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
@@ -100,9 +132,22 @@ internal class OverlayControlPanel(
             }
         }
         primary.setOnClickListener {
-            if (primary.isEnabled && primary.isShown) (primary.tag as? ControlCommand)?.let(::dispatch)
+            val command = primary.tag as? ControlCommand
+            if (primary.isEnabled && primary.isShown && command != null) {
+                recordControlInput(command)
+                dispatch(command)
+            } else clearControlInput()
         }
-        stop.setOnClickListener { if (stop.isEnabled && stop.isShown) dispatch(ControlCommand.STOP) }
+        stop.setOnClickListener {
+            if (stop.isEnabled && stop.isShown) {
+                recordControlInput(ControlCommand.STOP)
+                dispatch(ControlCommand.STOP)
+            } else clearControlInput()
+        }
+        if (BuildConfig.DEPLOYMENT_MEASUREMENT_ENABLED) {
+            installControlTouch(primary)
+            installControlTouch(stop)
+        }
         root.setOnApplyWindowInsetsListener { _, insets ->
             updateLayout()
             insets
@@ -135,6 +180,7 @@ internal class OverlayControlPanel(
     }
 
     fun setCaptureHidden(hidden: Boolean) {
+        clearControlInput()
         // A stale drag/click or queued layout callback cannot reveal a capture-hidden root.
         hiddenEpoch++
         dragging = false
@@ -173,6 +219,7 @@ internal class OverlayControlPanel(
     }
 
     fun render(value: RunSnapshot) {
+        clearControlInput()
         if (snapshot.state != value.state) {
             hiddenEpoch++
             dragging = false
@@ -237,6 +284,46 @@ internal class OverlayControlPanel(
         expanded = false
         updateLayout()
         onCommand(command)
+    }
+
+    /** Capture only our admitted button's timestamp, without consuming or retaining a MotionEvent. */
+    private fun installControlTouch(button: View) {
+        button.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL -> {
+                    pendingControlUptimeMs = null
+                    pendingTouchControl = null
+                }
+                MotionEvent.ACTION_UP -> {
+                    pendingControlUptimeMs = null
+                    pendingTouchControl = null
+                    if (DeploymentProbe.isActive && button.isEnabled && button.isShown && button.isPressed) {
+                        pendingTouchControl = button.tag as? ControlCommand
+                        pendingControlUptimeMs = event.eventTime
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    private fun recordControlInput(command: ControlCommand) {
+        val time = pendingControlUptimeMs.takeIf { pendingTouchControl == command }
+        clearControlInput()
+        if (!DeploymentProbe.isActive) return
+        val kind = when (command) {
+            ControlCommand.TAKEOVER -> DeploymentControl.TAKEOVER
+            ControlCommand.RETURN -> DeploymentControl.RETURN
+            ControlCommand.STOP -> DeploymentControl.STOP
+            else -> DeploymentControl.NONE
+        }
+        if (kind != DeploymentControl.NONE) DeploymentProbe.emit(DeploymentPoint.CONTROL_INPUT,
+            control = kind, source = DeploymentSource.OVERLAY, inputUptimeMs = time)
+    }
+
+    private fun clearControlInput() {
+        pendingControlUptimeMs = null
+        pendingTouchControl = null
     }
 
     private fun safeArea(): OverlayGeometry.Area {

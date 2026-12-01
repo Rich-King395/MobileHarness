@@ -80,8 +80,17 @@ internal fun JsonObject.exactFields(vararg names: String) {
 
 /** Tool schemas in the frozen bundle use this small, explicitly supported subset. */
 internal object ToolSchema {
-    fun validate(value: JsonElement, schema: JsonObject) {
-        when (schema.required("type").stringValue()) {
+    fun validate(value: JsonElement, schema: JsonObject, field: String = "ROOT",
+        onTypeFailure: ((String, String, JsonElement) -> Unit)? = null) {
+        val type = schema.required("type").stringValue()
+        val typeMatches = when (type) {
+            "object" -> value.isJsonObject
+            "integer" -> value.isJsonPrimitive && value.asJsonPrimitive.isNumber
+            "string" -> value.isJsonPrimitive && value.asJsonPrimitive.isString
+            else -> true
+        }
+        if (!typeMatches) onTypeFailure?.invoke(field, type, value)
+        when (type) {
             "object" -> {
                 protocolRequire(value.isJsonObject, ProtocolReason.SCHEMA_WRONG_TYPE)
                 val obj = value.objectValue()
@@ -90,7 +99,7 @@ internal object ToolSchema {
                 protocolRequire(obj.keySet().containsAll(required), ProtocolReason.SCHEMA_MISSING_REQUIRED_FIELD)
                 protocolRequire(schema.required("additionalProperties").asBoolean == false, ProtocolReason.SCHEMA_UNSUPPORTED)
                 protocolRequire(obj.keySet().all { properties.has(it) }, ProtocolReason.SCHEMA_ADDITIONAL_FIELD)
-                obj.entrySet().forEach { (key, element) -> validate(element, properties.required(key).objectValue()) }
+                obj.entrySet().forEach { (key, element) -> validate(element, properties.required(key).objectValue(), key, onTypeFailure) }
             }
             "integer" -> {
                 protocolRequire(value.isJsonPrimitive && value.asJsonPrimitive.isNumber, ProtocolReason.SCHEMA_WRONG_TYPE)
@@ -110,7 +119,8 @@ internal object ToolSchema {
     }
 }
 
-internal class QwenProtocol(private val executionTools: JsonArray, private val observationTools: JsonArray) {
+internal class QwenProtocol(private val executionTools: JsonArray, private val observationTools: JsonArray,
+    private val flashWireNames: Boolean = false) {
     fun gui(response: String, phase: Phase, allowAuxiliaryText: Boolean = false): GuiReply =
         invalidOutput { parseGui(response, phase, DiagnosticBuilder(), allowAuxiliaryText) }
 
@@ -140,17 +150,24 @@ internal class QwenProtocol(private val executionTools: JsonArray, private val o
         protocolRequire(function.keySet() == setOf("name", "arguments"), ProtocolReason.FUNCTION_FIELDS)
         val name = stringAt(function.get("name"), ProtocolReason.TOOL_NAME_TYPE)
         val argumentsJson = stringAt(function.get("arguments"), ProtocolReason.ARGUMENTS_TYPE)
-        val arguments = objectAt(parseJson(argumentsJson, JsonSlot.ARGUMENTS), ProtocolReason.ARGUMENTS_SHAPE)
+        val arguments = try { objectAt(parseJson(argumentsJson, JsonSlot.ARGUMENTS), ProtocolReason.ARGUMENTS_SHAPE) }
+        catch (failure: ProtocolViolation) {
+            if (failure.reason == ProtocolReason.ARGUMENTS_JSON_INVALID) trace.argumentSyntax(argumentsJson)
+            throw failure
+        }
+        trace.argumentFields(arguments)
         val allowed = if (phase == Phase.VERIFY || phase == Phase.CONFIRM) observationTools else executionTools
         val tool = allowed.singleOrNull { it.objectValue().required("function").objectValue().required("name").stringValue() == name }
             ?: throw ProtocolViolation(ProtocolReason.TOOL_NOT_ALLOWED)
-        ToolSchema.validate(arguments, tool.objectValue().required("function").objectValue().required("parameters").objectValue())
+        ToolSchema.validate(arguments, tool.objectValue().required("function").objectValue().required("parameters").objectValue(),
+            onTypeFailure = trace::argumentType)
         val typed = arguments.entrySet().associate { (key, value) ->
             key to if (value.asJsonPrimitive.isNumber) {
                 try { value.asBigDecimal.intValueExact() } catch (_: ArithmeticException) { throw ProtocolViolation(ProtocolReason.ARGUMENTS_INTEGER_RANGE) }
             } else value.stringValue()
         }
-        return GuiReply(callId, PhoneAction(name, typed), argumentsJson)
+        val canonicalName = if (flashWireNames) FlashToolProtocol.canonicalName(name) else name
+        return GuiReply(callId, PhoneAction(canonicalName, typed), argumentsJson)
     }
 
     private fun parsePlanner(response: String, callIndex: Int, trace: DiagnosticBuilder): PlannerDecision {
@@ -243,6 +260,53 @@ internal class QwenProtocol(private val executionTools: JsonArray, private val o
     private class DiagnosticBuilder {
         var result = ProtocolDiagnostic(ProtocolReason.VALIDATION_ERROR)
 
+        fun argumentType(field: String, expected: String, value: JsonElement) {
+            val safeField = ProtocolArgumentField.entries.firstOrNull { it.name == field.uppercase(java.util.Locale.ROOT) }
+                ?: ProtocolArgumentField.OTHER
+            val actual = when {
+                value.isJsonNull -> ProtocolValueType.NULL
+                value.isJsonObject -> ProtocolValueType.OBJECT
+                value.isJsonArray -> ProtocolValueType.ARRAY
+                value.isJsonPrimitive && value.asJsonPrimitive.isString -> ProtocolValueType.STRING
+                value.isJsonPrimitive && value.asJsonPrimitive.isNumber -> ProtocolValueType.NUMBER
+                value.isJsonPrimitive && value.asJsonPrimitive.isBoolean -> ProtocolValueType.BOOLEAN
+                else -> ProtocolValueType.OTHER
+            }
+            val expectedType = when (expected) {
+                "integer" -> ProtocolValueType.INTEGER
+                "string" -> ProtocolValueType.STRING
+                "object" -> ProtocolValueType.OBJECT
+                else -> ProtocolValueType.OTHER
+            }
+            val array = value.takeIf { it.isJsonArray }?.asJsonArray
+            val shape = when {
+                array == null -> ProtocolArrayShape.NOT_ARRAY
+                array.size() == 0 -> ProtocolArrayShape.EMPTY
+                array.all { it.isJsonPrimitive && it.asJsonPrimitive.isNumber && Regex("-?(0|[1-9][0-9]*)").matches(it.asString) } ->
+                    if (array.size() == 1) ProtocolArrayShape.SINGLE_INTEGER else ProtocolArrayShape.MULTIPLE_INTEGERS
+                else -> ProtocolArrayShape.OTHER
+            }
+            result = result.copy(argumentField = safeField, expectedType = expectedType, actualType = actual,
+                argumentArraySize = array?.size(), argumentArrayShape = shape)
+        }
+
+        /** Classification only: never repairs JSON or retains an excerpt or provider key. */
+        fun argumentSyntax(text: String) {
+            val detail = ArgumentSyntaxInspection.inspect(text)
+            result = result.copy(argumentSyntax = detail.syntax, argumentTokens = detail.tokens,
+                argumentReference = detail.reference)
+        }
+
+        fun argumentFields(arguments: JsonObject) {
+            val fields = arguments.keySet().map { name ->
+                ProtocolArgumentField.entries.firstOrNull { it.name == name.uppercase(java.util.Locale.ROOT) &&
+                    it !in setOf(ProtocolArgumentField.NONE, ProtocolArgumentField.ROOT, ProtocolArgumentField.OTHER) }
+                    ?: ProtocolArgumentField.OTHER
+            }
+            result = result.copy(argumentFields = fields.toSet() - ProtocolArgumentField.OTHER,
+                argumentUnknownFields = fields.count { it == ProtocolArgumentField.OTHER })
+        }
+
         fun read(root: JsonObject) {
             val choices = root.get("choices")?.takeIf { it.isJsonArray }?.asJsonArray
             result = result.copy(choiceCount = choices?.size())
@@ -272,7 +336,7 @@ internal class QwenProtocol(private val executionTools: JsonArray, private val o
             val tool = when {
                 name == null -> ProtocolToolName.ABSENT
                 !name.isJsonPrimitive || !name.asJsonPrimitive.isString -> ProtocolToolName.INVALID_TYPE
-                else -> when (name.asString) {
+                else -> when (runCatching { FlashToolProtocol.canonicalName(name.asString) }.getOrDefault(name.asString)) {
                     "tap" -> ProtocolToolName.TAP
                     "long_press" -> ProtocolToolName.LONG_PRESS
                     "swipe" -> ProtocolToolName.SWIPE

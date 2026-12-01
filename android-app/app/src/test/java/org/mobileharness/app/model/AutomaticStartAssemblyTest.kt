@@ -1,5 +1,9 @@
 package org.mobileharness.app.model
 
+import org.mobileharness.app.diagnostic.preflightGui
+import org.mobileharness.app.diagnostic.preflightPlanner
+
+
 import com.google.gson.JsonObject
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*

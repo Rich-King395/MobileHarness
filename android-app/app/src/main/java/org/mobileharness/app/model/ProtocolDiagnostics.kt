@@ -1,6 +1,6 @@
 package org.mobileharness.app.model
 
-/** No reply text, JSON keys, arguments, call ids, model names or exception messages enter this record. */
+/** No reply text, arbitrary JSON keys, argument values, call ids, model names or exception messages enter this record. */
 internal data class ProtocolDiagnostic(
     val reason: ProtocolReason,
     val finishReason: ProtocolFinishReason = ProtocolFinishReason.ABSENT,
@@ -11,7 +11,36 @@ internal data class ProtocolDiagnostic(
     val reasoningShape: ProtocolTextShape = ProtocolTextShape.ABSENT,
     val reasoningChars: Int? = null,
     val toolName: ProtocolToolName = ProtocolToolName.ABSENT,
+    val argumentField: ProtocolArgumentField = ProtocolArgumentField.NONE,
+    val expectedType: ProtocolValueType = ProtocolValueType.NONE,
+    val actualType: ProtocolValueType = ProtocolValueType.NONE,
+    val argumentSyntax: ProtocolArgumentSyntax = ProtocolArgumentSyntax.NONE,
+    val argumentArraySize: Int? = null,
+    val argumentArrayShape: ProtocolArrayShape = ProtocolArrayShape.NOT_ARRAY,
+    val correctionState: ProtocolCorrectionState = ProtocolCorrectionState.NONE,
+    val argumentTokens: List<ProtocolArgumentToken> = emptyList(),
+    val argumentReference: ProtocolJsonReference = ProtocolJsonReference.NOT_CHECKED,
+    val argumentFields: Set<ProtocolArgumentField> = emptySet(),
+    val argumentUnknownFields: Int = 0,
 )
+
+/** Names come from the closed phone schema, never from a provider-controlled JSON key. */
+internal enum class ProtocolArgumentField {
+    NONE, ROOT, X, Y, FROM_X, FROM_Y, TO_X, TO_Y, DURATION_MS, TEXT, KEY, PACKAGE_NAME, OUTCOME, MESSAGE, OTHER,
+}
+internal enum class ProtocolValueType { NONE, ABSENT, NULL, OBJECT, ARRAY, STRING, NUMBER, INTEGER, BOOLEAN, OTHER }
+internal enum class ProtocolArgumentSyntax {
+    NONE, UNESCAPED_CONTROL_IN_STRING, INVALID_STRING_ESCAPE, SINGLE_QUOTED_STRING,
+    UNTERMINATED_STRING, OUTSIDE_STRING_EXPRESSION, OTHER,
+}
+internal enum class ProtocolArgumentToken {
+    OBJECT_OPEN, OBJECT_CLOSE, ARRAY_OPEN, ARRAY_CLOSE, COLON, COMMA, STRING, NUMBER,
+    TRUE, FALSE, NULL, IDENTIFIER, SINGLE_QUOTED_STRING, PAREN_OPEN, PAREN_CLOSE,
+    EQUAL, ARITHMETIC_OPERATOR, NON_JSON_QUOTE, BACKTICK, BOM, OTHER, DIAGNOSTIC_LIMIT,
+}
+internal enum class ProtocolJsonReference { NOT_CHECKED, NOT_CHECKED_SIZE_LIMIT, ACCEPTED, REJECTED }
+internal enum class ProtocolArrayShape { NOT_ARRAY, EMPTY, SINGLE_INTEGER, MULTIPLE_INTEGERS, OTHER }
+internal enum class ProtocolCorrectionState { NONE, PARAMETER_FEEDBACK }
 
 internal enum class ProtocolReason {
     VALID,

@@ -561,6 +561,231 @@ class CoordinatorTest {
         assertEquals("cancelled", f.audit.terminals("PLANNER", 1).single()["status"])
     }
 
+    @Test fun finalWaitEndsWithoutAnUnconsumedFrameWithHarnessOnOrOff() = runTest {
+        for (harness in listOf(false, true)) {
+            val f = Fixture(backgroundScope)
+            f.coordinator.start(options(harness, budget = 1).copy(automaticRecovery = true))
+            runCurrent()
+            assertEquals(1, f.phone.observations)
+            f.gateway.replyGui(0, waitReply())
+            runCurrent()
+            advanceTimeBy(99); runCurrent()
+            assertEquals(RunState.AUTO, f.state.state)
+            assertEquals(1, f.phone.observations)
+            advanceTimeBy(1); runCurrent()
+            assertEquals(RunState.ENDED, f.state.state)
+            assertEquals("budget_exhausted", f.audit.ended()["reason"])
+            assertEquals(1, f.state.guiUsed)
+            assertEquals(1, f.gateway.guiCalls.size)
+            assertEquals(0, f.state.plannerUsed)
+            assertTrue(f.gateway.plannerCalls.isEmpty())
+            assertEquals(1, f.phone.observations)
+            assertEquals(1, f.audit.actions("wait").size)
+            assertTrue(f.audit.actions("finish").isEmpty())
+            assertEquals(0, f.phone.performCalls)
+            assertFalse(f.phone.captureAllowed)
+            assertNull(f.phone.configured)
+        }
+    }
+
+    @Test fun finalReadonlyWaitEndsWithoutAFrameSecondPlannerOrFinish() = runTest {
+        for (status in listOf("INCOMPLETE", "COMPLETE")) {
+            val f = Fixture(backgroundScope)
+            f.coordinator.start(options(budget = 2).copy(automaticRecovery = true))
+            runCurrent()
+            f.coordinator.takeover(); runCurrent()
+            f.coordinator.giveBack(); runCurrent()
+            f.gateway.replyPlanner(0, decision(status, "VERIFY")); runCurrent()
+            assertEquals(if (status == "COMPLETE") Phase.CONFIRM else Phase.VERIFY, f.state.phase)
+            val observations = f.phone.observations
+            f.gateway.replyGui(1, waitReply()); runCurrent()
+            advanceTimeBy(100); runCurrent()
+            assertEquals(RunState.ENDED, f.state.state)
+            assertEquals("budget_exhausted", f.audit.ended()["reason"])
+            assertEquals(observations, f.phone.observations)
+            assertEquals(2, f.state.guiUsed)
+            assertEquals(2, f.gateway.guiCalls.size)
+            assertEquals(1, f.state.plannerUsed)
+            assertEquals(1, f.gateway.plannerCalls.size)
+            assertEquals(1, f.audit.actions("wait").size)
+            assertTrue(f.audit.actions("finish").isEmpty())
+            assertEquals(0, f.phone.performCalls)
+            assertFalse(f.phone.captureAllowed)
+        }
+    }
+
+    @Test fun nonFinalWaitStillObtainsExactlyOneFreshFrameInEachPhase() = runTest {
+        for ((harness, phase) in listOf(false to Phase.ORIGINAL, true to Phase.ORIGINAL,
+            true to Phase.VERIFY, true to Phase.CONFIRM)) {
+            val f = Fixture(backgroundScope)
+            f.coordinator.start(options(harness, budget = 4).copy(automaticRecovery = true))
+            runCurrent()
+            if (phase != Phase.ORIGINAL) {
+                f.coordinator.takeover(); runCurrent()
+                f.coordinator.giveBack(); runCurrent()
+                f.gateway.replyPlanner(0, decision(if (phase == Phase.CONFIRM) "COMPLETE" else "INCOMPLETE", "VERIFY"))
+                runCurrent()
+            }
+            val observations = f.phone.observations
+            val calls = f.gateway.guiCalls.size
+            val plannerCalls = f.gateway.plannerCalls.size
+            val used = f.state.guiUsed
+            val frameId = f.gateway.guiCalls.last().context.frame.id
+            f.gateway.replyGui(calls - 1, waitReply()); runCurrent()
+            advanceTimeBy(100); runCurrent()
+            assertEquals(observations + 1, f.phone.observations)
+            assertEquals(calls + 1, f.gateway.guiCalls.size)
+            assertEquals(used + 1, f.state.guiUsed)
+            assertEquals(plannerCalls, f.gateway.plannerCalls.size)
+            val next = f.gateway.guiCalls.last().context
+            assertEquals(phase, next.phase)
+            assertNotEquals(frameId, next.frame.id)
+            assertEquals("wait", next.history.last().reply.action.name)
+            assertEquals("completed", next.history.last().result.status)
+            assertEquals(0, f.phone.performCalls)
+            f.coordinator.stop(); runCurrent()
+        }
+    }
+
+    @Test fun takeoverDuringFinalWaitCancelsItsDeadlineWithoutCapturingOrRecordingIt() = runTest {
+        for (harness in listOf(false, true)) {
+            val f = Fixture(backgroundScope)
+            f.coordinator.start(options(harness, budget = 1).copy(automaticRecovery = true))
+            runCurrent()
+            f.gateway.replyGui(0, waitReply()); runCurrent()
+            advanceTimeBy(50); runCurrent()
+            f.coordinator.takeover(); runCurrent()
+            assertEquals(RunState.MANUAL, f.state.state)
+            val observations = f.phone.observations
+            repeat(2) { advanceTimeBy(1_000); runCurrent() }
+            assertEquals(RunState.MANUAL, f.state.state)
+            assertEquals(observations, f.phone.observations)
+            assertTrue(f.audit.actions("wait").isEmpty())
+            assertTrue(f.gateway.plannerCalls.isEmpty())
+            assertFalse(f.phone.captureAllowed)
+            // Return retains its existing fresh-observation boundary even at zero balance.
+            f.coordinator.giveBack(); runCurrent()
+            assertEquals(RunState.ENDED, f.state.state)
+            assertEquals("budget_exhausted", f.audit.ended()["reason"])
+            assertEquals(observations + 1, f.phone.observations)
+            assertEquals(1, f.gateway.guiCalls.size)
+            assertTrue(f.gateway.plannerCalls.isEmpty())
+            assertTrue(f.audit.actions("wait").isEmpty())
+        }
+    }
+
+    @Test fun sharedActionContractRejectionsKeepModelClassificationAndNeverReachPhone() = runTest {
+        val invalid = listOf(
+            PhoneAction("tap", mapOf("x" to 1000, "y" to 0)),
+            PhoneAction("tap", mapOf("x" to 0.0, "y" to 0)),
+            PhoneAction("tap", mapOf("x" to 0, "y" to 0, "extra" to 1)),
+            PhoneAction("swipe", mapOf("from_x" to 0, "from_y" to 0, "to_x" to 999, "to_y" to 999, "duration_ms" to 99)),
+            PhoneAction("long_press", mapOf("x" to 0, "y" to 0, "duration_ms" to 299)),
+            PhoneAction("press_key", mapOf("key" to "submit")),
+            PhoneAction("finish", mapOf("outcome" to "completed", "message" to " ")),
+            PhoneAction("launch_app", mapOf("package_name" to "UNAUTHORIZED_PACKAGE")),
+        )
+        for (action in invalid) {
+            val f = Fixture(backgroundScope)
+            f.coordinator.start(options()); runCurrent()
+            f.gateway.replyGui(0, GuiReply("rejected-action", action, "{}")); runCurrent()
+            assertEquals(RunState.BLOCKED, f.state.state)
+            val error = f.audit.errors().single()
+            assertEquals("MODEL", error["category"])
+            assertEquals("INVALID_OUTPUT", error["code"])
+            assertEquals("COORDINATOR_REPLY_REJECTED", error["protocol_reason"])
+            assertEquals(0, f.phone.performCalls)
+            assertEquals(1, f.state.guiUsed)
+            assertTrue(f.gateway.plannerCalls.isEmpty())
+            f.coordinator.stop(); runCurrent()
+        }
+    }
+
+    @Test fun flashFormatFailureGetsFeedbackOnExistingChargedRetryThenClearsOnSuccess() = runTest {
+        for (harness in listOf(false, true)) {
+            val f = Fixture(backgroundScope)
+            f.coordinator.start(flashOptions(harness)); runCurrent()
+            val first = f.gateway.guiCalls[0].context
+            assertNull(first.protocolFailureReason)
+            f.gateway.guiCalls[0].result.completeExceptionally(RunFailure("MODEL", "INVALID_OUTPUT", protocolReason = "SCHEMA_WRONG_TYPE"))
+            runCurrent(); advanceTimeBy(1_000); runCurrent()
+            assertEquals(2, f.state.guiUsed)
+            assertEquals(2, f.gateway.guiCalls.size)
+            val retry = f.gateway.guiCalls[1].context
+            assertEquals("SCHEMA_WRONG_TYPE", retry.protocolFailureReason)
+            assertNotEquals(first.frame.id, retry.frame.id)
+            assertEquals(first.options.task, retry.options.task)
+            assertTrue(retry.history.isEmpty())
+            assertEquals(0, f.phone.performCalls)
+            f.gateway.replyGui(1, waitReply()); runCurrent(); advanceTimeBy(100); runCurrent()
+            assertEquals(3, f.state.guiUsed)
+            assertNull(f.gateway.guiCalls[2].context.protocolFailureReason)
+            assertEquals(1, f.gateway.guiCalls[2].context.history.size)
+            assertEquals(0, f.state.plannerUsed)
+            f.coordinator.stop(); runCurrent()
+        }
+    }
+
+    @Test fun flashFeedbackCannotAddAttemptsPastExistingRetryLimitOrSharedBudget() = runTest {
+        val f = Fixture(backgroundScope)
+        f.coordinator.start(flashOptions(false)); runCurrent()
+        for (index in 0..2) {
+            f.gateway.guiCalls[index].result.completeExceptionally(RunFailure("MODEL", "INVALID_OUTPUT", protocolReason = "ARGUMENTS_JSON_INVALID"))
+            runCurrent()
+            if (index < 2) { advanceTimeBy(if (index == 0) 1_000 else 3_000); runCurrent() }
+        }
+        assertEquals(RunState.ENDED, f.state.state)
+        assertEquals(3, f.state.guiUsed)
+        assertEquals("runtime_failure", f.audit.ended()["reason"])
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(3, f.gateway.guiCalls.size)
+        val capped = Fixture(backgroundScope)
+        capped.coordinator.start(flashOptions(false, 1)); runCurrent()
+        capped.gateway.guiCalls[0].result.completeExceptionally(RunFailure("MODEL", "INVALID_OUTPUT", protocolReason = "SCHEMA_WRONG_TYPE"))
+        runCurrent(); advanceTimeBy(5_000); runCurrent()
+        assertEquals(1, capped.gateway.guiCalls.size)
+        assertEquals("budget_exhausted", capped.audit.ended()["reason"])
+    }
+
+    @Test fun takeoverDropsPendingFormatFeedbackWithHarnessOnOrOff() = runTest {
+        for (harness in listOf(false, true)) {
+            val f = Fixture(backgroundScope)
+            f.coordinator.start(flashOptions(harness)); runCurrent()
+            f.gateway.guiCalls[0].result.completeExceptionally(RunFailure("MODEL", "INVALID_OUTPUT", protocolReason = "SCHEMA_WRONG_TYPE"))
+            runCurrent()
+            f.coordinator.takeover(); runCurrent()
+            assertEquals(RunState.MANUAL, f.state.state)
+            val captures = f.phone.observations
+            advanceTimeBy(5_000); runCurrent()
+            assertEquals(captures, f.phone.observations)
+            f.coordinator.giveBack(); runCurrent()
+            if (harness) { f.gateway.replyPlanner(0, decision("INCOMPLETE", "EXECUTE")); runCurrent() }
+            val resumed = f.gateway.guiCalls.last().context
+            assertNull(resumed.protocolFailureReason)
+            assertTrue(resumed.history.isEmpty())
+            assertEquals(if (harness) Phase.RECOVERY else Phase.ORIGINAL, resumed.phase)
+            assertEquals(2, f.state.guiUsed)
+            assertEquals(if (harness) 1 else 0, f.state.plannerUsed)
+            f.coordinator.stop(); runCurrent()
+        }
+    }
+
+    @Test fun lateRejectedReplyCannotPoisonThePostreturnContext() = runTest {
+        val f = Fixture(backgroundScope)
+        f.gateway.ignoreGuiCancellation.add(0)
+        f.coordinator.start(flashOptions(false)); runCurrent()
+        f.coordinator.takeover(); runCurrent(); f.coordinator.giveBack(); runCurrent()
+        f.gateway.guiCalls[0].result.completeExceptionally(RunFailure("MODEL", "INVALID_OUTPUT", protocolReason = "SCHEMA_WRONG_TYPE"))
+        runCurrent()
+        assertEquals(2, f.gateway.guiCalls.size)
+        assertNull(f.gateway.guiCalls[1].context.protocolFailureReason)
+        f.gateway.guiCalls[1].result.completeExceptionally(RunFailure("MODEL", "INVALID_OUTPUT", protocolReason = "ARGUMENTS_JSON_INVALID"))
+        runCurrent(); advanceTimeBy(1_000); runCurrent()
+        assertEquals("ARGUMENTS_JSON_INVALID", f.gateway.guiCalls[2].context.protocolFailureReason)
+        assertEquals(3, f.state.guiUsed)
+        f.coordinator.stop(); runCurrent()
+    }
+
     private class Fixture(scope: CoroutineScope) {
         val phone = FakePhone()
         val gateway = FakeGateway()
@@ -580,7 +805,7 @@ class CoordinatorTest {
         val ignorePlannerCancellation = mutableSetOf<Int>()
         var guiPreflightFailure: RunFailure? = null
         var beforeGuiReturn: (() -> Unit)? = null
-        override fun preflightGui(context: GuiContext) {
+        override suspend fun prepareGui(context: GuiContext) {
             guiPreflights.add(context)
             guiPreflightFailure?.let { guiPreflightFailure = null; throw it }
         }
@@ -661,6 +886,8 @@ class CoordinatorTest {
     }
 
     private companion object {
+        fun flashOptions(harness: Boolean, budget: Int = 30) = options(harness, budget).copy(
+            gui = ModelProfile(model = "qwen3.8-flash"), automaticRecovery = true)
         // These frozen assertions intentionally exercise legacy execution policy 1.1.
         fun options(harness: Boolean = true, budget: Int = 30) = SessionOptions(
             task = "PRIVATE_TASK {{literal-placeholder}}", initialPackage = "PRIVATE_PACKAGE",

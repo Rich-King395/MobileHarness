@@ -26,11 +26,19 @@ CONTROL_CLASS = "org.mobileharness.app.platform.ControlReceiver"
 DEVELOPMENT_CERT_SHA256 = "bd86ce1e682b3901b2198f65615cabfa90ddfa7bec250fe6b656154e7f60de80"
 # The existing research prompt snapshots remain immutable across app channels.
 FROZEN_MANIFEST_SHA256 = {
-    "v1.0.0": "faef79795ed6c1bbf33953372980a9d823a1cb78dfa56daea9a254c345a01f73",
-    "v1.1.0": "0434d82c2f01bc4bd39b93df1b65ef176c25031760ef86d9b6ec8988f4c294ad",
-    "v1.2.0": "be0723200c4159ae7f4b53b6bdccc78e82eb7ef5b6ce716beef4fae4ac6d003c",
+    "v1.0.0": "5f5c55926bce6c4c466966c6ad7dc585652925a487ddaa1ea45f58409c5337eb",
+    "v1.1.0": "c1648c0290078e875c45c0e7f6b79e0426012f11e0be363673c52d78580c6865",
+    "v1.2.0": "1f79f9e682d6ca4dcd9a6a73f57451a6790e7f5fdadb839d831698230784e3bf",
 }
 RUNTIME_BUNDLES = ("v1.1.0", "v1.2.0")
+ADAPTER_ASSETS = {
+    "prompts/adapters/flash-phone-tools/1.2.0/serialization.system.txt":
+        "e8663012f55850e645d75512297a636b24fd0fa274bb3160bc53a7837fbc54c8",
+    "prompts/adapters/flash-phone-tools/1.1.0/correction.user.txt":
+        "cdfb34f8cdd1a22e5fdcba75e0b0746bdb00eca221900a509200edb1c65bb279",
+    "prompts/adapters/flash-phone-tools/1.0.0/serialization.system.txt":
+        "be88b4e3d4fe9594dcdeacddcd54e832fae36ca385056f7c65e6b38e21ce9a88",
+}
 # This validation report records the v1.2 manifest hash and cannot be listed
 # inside that same manifest without creating a circular hash dependency.
 FROZEN_RUNTIME_SUPPLEMENTS = {
@@ -202,6 +210,12 @@ def verify_prompt_sources(project_root):
             for relative in declared:
                 safe_archive_path(relative)
                 assets[f"assets/prompts/{version}/{relative}"] = (manifest.parent / relative).read_bytes()
+    for relative, expected in ADAPTER_ASSETS.items():
+        path = root.joinpath(*safe_archive_path(relative).parts)
+        require(path.is_file(), "ADAPTER_PROMPT_MISSING")
+        content = path.read_bytes()
+        require(sha256(content) == expected, "ADAPTER_PROMPT_CHANGED")
+        assets["assets/" + relative] = content
     return assets, len(checked)
 
 

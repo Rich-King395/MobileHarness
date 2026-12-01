@@ -76,3 +76,13 @@ local-secrets*
 # to remove machine-path references. Review files flagged in the upload inventory.
 signing.dpapi.json
 *.signing-recovery.json
+
+# Public distributions contain software and usage guides only.
+/docs/acceptance/
+/docs/performance/
+/docs/recovery-study/
+/docs/local-archive/
+/docs/previews/
+/local-data/
+/baselines/
+/AGENTS.md

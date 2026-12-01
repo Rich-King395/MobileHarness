@@ -9,7 +9,7 @@
   "image_retention_policy": "ephemeral-needed-frames-v1",
   "baseline_manifest": {
     "path": "prompts/v1.0.0/manifest.json",
-    "sha256": "faef79795ed6c1bbf33953372980a9d823a1cb78dfa56daea9a254c345a01f73"
+    "sha256": "5f5c55926bce6c4c466966c6ad7dc585652925a487ddaa1ea45f58409c5337eb"
   },
   "reused_contract_versions": {
     "planner_output_schema": "1.0.0",
@@ -172,8 +172,8 @@
     },
     {
       "path": "request-profiles.json",
-      "bytes": 3869,
-      "sha256": "82df2cc368f014bc2d1dae498bcd15962bef6308e374617ad4e68dbbbcd0ee45"
+      "bytes": 3829,
+      "sha256": "77f49e8ced403f211d8fd42daac06e1579e251e9680e19eb56c059cb5650dd83"
     },
     {
       "path": "VALIDATION.md",

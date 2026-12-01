@@ -3,17 +3,22 @@ package org.mobileharness.app.platform
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import org.mobileharness.app.R
 import org.mobileharness.app.ui.AppLanguage
+import org.mobileharness.app.measurement.DeploymentProbe
+import org.mobileharness.app.measurement.DeploymentSource
 
 /** Manifest-private receiver. Never authenticate a broadcast using Binder.getCallingUid(). */
 class ControlReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
+        val receivedUptimeMs = if (DeploymentProbe.isActive) SystemClock.uptimeMillis() else null
         val taskId = intent.getStringExtra(EXTRA_TASK) ?: return
         val token = intent.getStringExtra(EXTRA_TOKEN) ?: return
         val command = intent.getStringExtra(EXTRA_COMMAND) ?: return
-        HarnessAccessibilityService.instance?.handleNotificationCommand(taskId, token, command)
+        HarnessAccessibilityService.instance?.handleNotificationCommand(taskId, token, command,
+            DeploymentSource.NOTIFICATION, receivedUptimeMs)
     }
 
     companion object {

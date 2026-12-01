@@ -86,8 +86,10 @@ def verify(project_root):
                 actual.add((Path(folder) / name).relative_to(manifest.parent).as_posix())
         BASELINE.require(actual == declared, "UNDECLARED_PROMPT_SOURCE_FILE")
 
+    for relative in BASELINE.ADAPTER_ASSETS:
+        nonredirected_path(root, relative)
     assets, references = BASELINE.verify_prompt_sources(root)
-    BASELINE.require(references == 59 and len(assets) == 32, "FROZEN_PROMPT_COVERAGE_CHANGED")
+    BASELINE.require(references == 59 and len(assets) == 32 + len(BASELINE.ADAPTER_ASSETS), "FROZEN_PROMPT_COVERAGE_CHANGED")
     return {
         "status": "PASS", "frozen_manifests": len(BASELINE.FROZEN_MANIFEST_SHA256),
         "frozen_references": references, "runtime_prompt_assets": len(assets),

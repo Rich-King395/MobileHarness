@@ -1,0 +1,29 @@
+<resources>
+    <string name="deployment_title">部署测量</string>
+    <string name="deployment_slot">设备槽位</string>
+    <string name="deployment_encoder">PNG 编码器</string>
+    <string name="deployment_encoder_system">系统 PNG</string>
+    <string name="deployment_encoder_fast">快速无损 PNG</string>
+    <string name="deployment_mode">测量模式</string>
+    <string name="deployment_resource_mode">资源开销</string>
+    <string name="deployment_handoff_mode">接管响应</string>
+    <string name="deployment_idle_mode">常驻参考（30 秒）</string>
+    <string name="deployment_recovery_mode">归还准备资源</string>
+    <string name="deployment_idle_note">返回桌面后静置 10 秒，再采集 30 秒；期间请勿操作。</string>
+    <string name="deployment_note">启用测量后，按正常方式下达任务。导出文件仅包含数值测量资料。</string>
+    <string name="deployment_arm">启用本次测量</string>
+    <string name="deployment_finish">结束本次测量</string>
+    <string name="deployment_export">导出 JSON</string>
+    <string name="deployment_back">返回任务页</string>
+    <string name="deployment_unavailable">当前状态无法启用测量。</string>
+    <string name="deployment_export_saved">测量资料已导出。</string>
+    <string name="deployment_export_failed">测量资料导出失败。</string>
+    <string name="deployment_calibration_note">不启动任务，仅检查观测器开销。请保持此页面打开。</string>
+    <string name="deployment_calibration_run">校准观测器</string>
+    <string name="deployment_supplement_calibration_run">校准新增计量器</string>
+    <string name="deployment_calibration_export">导出校准资料</string>
+    <string name="deployment_calibration_running">正在校准…请保持此页面打开。</string>
+    <string name="deployment_calibration_ready">校准资料已就绪。</string>
+    <string name="deployment_calibration_cancelled">校准已取消，未保存部分结果。</string>
+    <string name="deployment_calibration_failed">校准未能完成。</string>
+</resources>

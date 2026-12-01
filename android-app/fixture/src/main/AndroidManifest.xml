@@ -6,6 +6,8 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
+        <activity android:name=".VisualAbSceneActivity" android:exported="true"
+            android:excludeFromRecents="true" android:screenOrientation="portrait" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

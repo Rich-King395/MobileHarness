@@ -8,6 +8,8 @@ import org.mobileharness.app.core.AuditSink
 import org.mobileharness.app.core.ExecutionFailureReason
 import org.mobileharness.app.core.SessionOptions
 import org.mobileharness.app.model.ProtocolReason
+import org.mobileharness.app.measurement.MeasureStage
+import org.mobileharness.app.measurement.PerformanceMarkers
 import java.io.File
 import java.security.MessageDigest
 
@@ -59,7 +61,7 @@ class MinimalAudit(
         val bytes = context.assets.open("prompts/v1.2.0/manifest.json").use { it.readBytes() }
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
     }
-    @Synchronized override fun begin(sessionId: String, options: SessionOptions) {
+    @Synchronized override fun begin(sessionId: String, options: SessionOptions) = PerformanceMarkers.measure(MeasureStage.TASK_PERSIST) {
         require(uuid.matches(sessionId))
         check(!File(directory, "$sessionId.jsonl").exists()) { "AUDIT_SESSION_ALREADY_EXISTS" }
         val metadata = mapOf("harness_enabled" to options.harness, "gui_budget" to options.budget,
@@ -89,36 +91,36 @@ class MinimalAudit(
         require(uuid.matches(sessionId))
         return localTasks.read(sessionId)
     }
-    @Synchronized override fun event(event: String, data: Map<String, Any?>) {
-        if (session.isEmpty()) return
+    @Synchronized override fun event(event: String, data: Map<String, Any?>) = PerformanceMarkers.measure(MeasureStage.AUDIT_APPEND) {
+        if (session.isEmpty()) return@measure
         if (event == "task_assessment") {
             if (data.keys == setOf("assessment")) (data["assessment"] as? String)?.let { assessment ->
                 if (assessment in assessments) assessSession(session, assessment)
             }
-            return
+            return@measure
         }
         val path = File(directory, "$session.jsonl")
-        if (!path.isFile) { clearCurrent(); return }
-        val allowed = fields[event] ?: return
-        if (data.keys.any { it !in allowed }) return
+        if (!path.isFile) { clearCurrent(); return@measure }
+        val allowed = fields[event] ?: return@measure
+        if (data.keys.any { it !in allowed }) return@measure
         if (schemaVersion != "1.3.0" && (event == "recovery" || "transport_reason" in data ||
-            (event == "error" && "http_status" in data) || data["reason"] == "runtime_failure")) return
+            (event == "error" && "http_status" in data) || data["reason"] == "runtime_failure")) return@measure
         if (event == "recovery" && (data.keys != fields.getValue("recovery") ||
             data["target"] !in setOf("GUI", "OBSERVATION", "PLANNER_OBSERVATION") ||
             data["status"] !in setOf("scheduled", "started", "cancelled") ||
             data["trigger_code"] !in errorCodes ||
             integer(data["attempt"])?.let { it in 1L..2L } != true || integer(data["recovery_id"])?.let { it > 0 } != true ||
-            integer(data["delay_ms"]) != if (integer(data["attempt"]) == 1L) 1_000L else 3_000L)) return
-        if (event == "session_ended" && data["reason"] == "runtime_failure" && data["completion_source"] != "none") return
+            integer(data["delay_ms"]) != if (integer(data["attempt"]) == 1L) 1_000L else 3_000L)) return@measure
+        if (event == "session_ended" && data["reason"] == "runtime_failure" && data["completion_source"] != "none") return@measure
         if ("transport_reason" in data && (event != "error" || data["category"] != "MODEL" ||
-            data["code"] != "TRANSPORT_ERROR" || data["transport_reason"] !in transportReasons)) return
+            data["code"] != "TRANSPORT_ERROR" || data["transport_reason"] !in transportReasons)) return@measure
         if ("http_status" in data && (integer(data["http_status"])?.let { it in 100L..599L } != true ||
-            (event == "error" && (data["category"] != "MODEL" || data["code"] != "API_ERROR")))) return
+            (event == "error" && (data["category"] != "MODEL" || data["code"] != "API_ERROR")))) return@measure
         if ("protocol_reason" in data && (event != "error" || data["category"] != "MODEL" ||
-            data["code"] != "INVALID_OUTPUT" || data["protocol_reason"] !in protocolReasons)) return
+            data["code"] != "INVALID_OUTPUT" || data["protocol_reason"] !in protocolReasons)) return@measure
         if ("execution_failure_reason" in data && (data["execution_failure_reason"] !in executionFailureReasons ||
             (event == "action" && data["result"] == "completed") ||
-            (event == "error" && data["category"] != "DEVICE"))) return
+            (event == "error" && data["category"] != "DEVICE"))) return@measure
         val safe = data.mapNotNull { (key, value) ->
             when {
                 key == "protocol_reason" && value is String && value in protocolReasons -> key to value
@@ -130,7 +132,7 @@ class MinimalAudit(
                 else -> null
             }
         }.toMap()
-        if (safe.size != data.size) return
+        if (safe.size != data.size) return@measure
         write(event, safe)
     }
     private fun write(event: String, data: Map<String, Any?>, version: String = schemaVersion) {
@@ -224,7 +226,7 @@ class MinimalAudit(
     }
     private fun clearCurrent() { session = ""; sequence = 0; startedAt = 0; schemaVersion = "1.3.0" }
     /** A previous process cannot resume execution/history. Seal metadata without reading task text. */
-    @Synchronized fun markInterrupted() {
+    @Synchronized fun markInterrupted() = PerformanceMarkers.measure(MeasureStage.HISTORY_RECOVERY) {
         try {
             directory.listFiles().orEmpty().filter { it.name.endsWith(".jsonl") && uuid.matches(it.name.removeSuffix(".jsonl")) }.forEach { path ->
                 val lines = path.readLines(Charsets.UTF_8).filter { it.isNotBlank() }

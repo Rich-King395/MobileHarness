@@ -23,6 +23,7 @@ import kotlinx.coroutines.withTimeout
 import org.mobileharness.app.HarnessApplication
 import org.mobileharness.app.core.*
 import org.mobileharness.app.model.QwenGateway
+import org.mobileharness.app.model.PreparationMode
 import org.mobileharness.app.platform.HarnessAccessibilityService
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -30,7 +31,7 @@ import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Debug-only, at most one GUI and one Planner request. Never executes any returned output. */
-class RemoteModelVerification(context: Context) {
+internal class RemoteModelVerification(context: Context, private val preparationMode: PreparationMode? = null) {
     private val context = context.applicationContext
     private val guiCount = AtomicInteger()
     private val plannerCount = AtomicInteger()
@@ -53,7 +54,8 @@ class RemoteModelVerification(context: Context) {
         var controls: ProbeControls? = null
         try {
             val app = context as? HarnessApplication ?: throw ProbeFailure("INVALID_STATE")
-            val model = QwenGateway(context, app.profiles::keyFor)
+            val model = if (preparationMode == null) QwenGateway(context, app.profiles::keyFor)
+                else QwenGateway(context, app.profiles::keyFor, preparationMode)
             gateway = model
             val phone = withTimeout(5_000) {
                 var candidate = HarnessAccessibilityService.instance
@@ -65,11 +67,11 @@ class RemoteModelVerification(context: Context) {
             }
             service = phone
             val previous = withContext(Dispatchers.Main.immediate) {
+                if (!phone.connected || HarnessAccessibilityService.instance !== phone) throw ProbeFailure("SERVICE_DISCONNECTED")
                 val current = phone.controls ?: throw ProbeFailure("INVALID_STATE")
                 if (current !== app.runtime || current.snapshot.value.state !in setOf(RunState.IDLE, RunState.ENDED) || phone.inputInFlight) {
                     throw ProbeFailure("SERVICE_NOT_IDLE")
                 }
-                phone.setCaptureEnabled(false)
                 current
             }
             oldControls = previous
@@ -80,7 +82,12 @@ class RemoteModelVerification(context: Context) {
                 var monitor: Job? = null
                 val probe = async(start = CoroutineStart.LAZY) {
                     withContext(Dispatchers.Main.immediate) {
+                        if (!phone.connected || HarnessAccessibilityService.instance !== phone) throw ProbeFailure("SERVICE_DISCONNECTED")
+                        if (phone.controls !== previous || previous.snapshot.value.state !in setOf(RunState.IDLE, RunState.ENDED) || phone.inputInFlight) {
+                            throw ProbeFailure("SERVICE_NOT_IDLE")
+                        }
                         phone.controls = temporary
+                        phone.setCaptureEnabled(false)
                         phone.showState(temporary.snapshot.value)
                     }
                     val gui = withContext(Dispatchers.Default) {
@@ -91,6 +98,7 @@ class RemoteModelVerification(context: Context) {
                     val planner = withContext(Dispatchers.Default) { app.profiles.metadata("planner") }
                     val options = SessionOptions(TASK, PACKAGE, setOf(PACKAGE), true, 1, gui, planner)
                     withContext(Dispatchers.Main.immediate) {
+                        if (!ownsControls(phone, temporary)) throw ProbeFailure("AUTHORIZATION_UNAVAILABLE")
                         phone.configureSession(options)
                         context.startActivity(Intent("org.mobileharness.fixture.action.RESET")
                             .setClassName(PACKAGE, "$PACKAGE.MainActivity")
@@ -132,7 +140,9 @@ class RemoteModelVerification(context: Context) {
                     onResult(role.get(), false, temporary.stopCode.get(), null)
                 } finally {
                     withContext(NonCancellable) {
-                        phone.setCaptureEnabled(false)
+                        withContext(Dispatchers.Main.immediate) {
+                            if (ownsControls(phone, temporary)) phone.setCaptureEnabled(false)
+                        }
                         model.cancelAll()
                         monitor?.cancelAndJoin()
                         probe.cancelAndJoin()
@@ -149,10 +159,10 @@ class RemoteModelVerification(context: Context) {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
                 gateway?.cancelAll()
                 val phone = service
-                phone?.setCaptureEnabled(false)
-                phone?.configureSession(null)
                 val old = oldControls
-                if (phone != null && old != null && HarnessAccessibilityService.instance === phone && phone.controls === controls) {
+                if (phone != null && old != null && ownsControls(phone, controls)) {
+                    phone.setCaptureEnabled(false)
+                    phone.configureSession(null)
                     phone.controls = old
                     phone.showState(old.snapshot.value)
                 }
@@ -170,7 +180,7 @@ class RemoteModelVerification(context: Context) {
         try {
             val request = GuiContext(options, Phase.VERIFY, OBJECTIVE, listOf(CONDITION), emptyList(), frame, null)
             requireFixture(phone, controls)
-            model.preflightGui(request)
+            model.prepareGui(request)
             currentCoroutineContext().ensureActive()
             requireFixture(phone, controls)
             val attempt = guiCount.incrementAndGet()
@@ -188,7 +198,7 @@ class RemoteModelVerification(context: Context) {
         try {
             val request = PlannerContext(options, 1, emptyList(), listOf(frame), frame.id, null)
             requireFixture(phone, controls)
-            model.preflightPlanner(request)
+            model.preparePlanner(request)
             currentCoroutineContext().ensureActive()
             requireFixture(phone, controls)
             val attempt = plannerCount.incrementAndGet()
@@ -217,7 +227,7 @@ class RemoteModelVerification(context: Context) {
             throw failure
         } finally {
             // No further screenshot request is enabled while awaiting either remote response.
-            phone.setCaptureEnabled(false)
+            if (ownsControls(phone, controls)) phone.setCaptureEnabled(false)
         }
     }
 
@@ -256,14 +266,17 @@ class RemoteModelVerification(context: Context) {
         fun abort(code: String) {
             if (!stopped.compareAndSet(false, true)) return
             stopCode.set(code)
-            phone.setCaptureEnabled(false)
             state.value = state.value.copy(state = RunState.STOPPING, message = "已停止远端诊断；未执行模型输出")
-            phone.showState(state.value)
+            if (ownsControls(phone, this)) {
+                phone.setCaptureEnabled(false)
+                phone.showState(state.value)
+            }
             model.cancelAll()
             cancelProbe()
         }
         suspend fun progress(gui: Int, planner: Int) = withContext(Dispatchers.Main.immediate) {
             if (stopped.get()) throw CancellationException()
+            if (!ownsControls(phone, this@ProbeControls)) throw ProbeFailure("AUTHORIZATION_UNAVAILABLE")
             state.value = state.value.copy(guiUsed = gui, plannerUsed = planner)
             phone.showState(state.value)
         }
@@ -272,6 +285,8 @@ class RemoteModelVerification(context: Context) {
     private class ProbeFailure(val safeCode: String) : Exception(safeCode)
     private companion object {
         val RUNNING = AtomicBoolean(false)
+        fun ownsControls(phone: HarnessAccessibilityService, controls: RuntimeControls?): Boolean =
+            controls != null && HarnessAccessibilityService.instance === phone && phone.controls === controls
         const val PACKAGE = "org.mobileharness.fixture"
         const val TASK = "Synthetic API compatibility diagnostic only. Observe the current MobileHarness Test page and determine whether its title '专用测试页面' is visible. Do not navigate, edit, or infer a real user task. No returned GUI or Planner output will be executed."
         const val OBJECTIVE = "Observe only the current synthetic fixture title; if visible, finish with a short evidence statement."

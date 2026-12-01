@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+        android:protectionLevel="signature" />
+    <queries><package android:name="org.mobileharness.app" /></queries>
+    <application>
+        <provider android:name="org.mobileharness.app.measurement.VisualCodecAbInputProvider"
+            android:authorities="org.mobileharness.app.measurement.visualcodec.input"
+            android:exported="true"
+            android:permission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:readPermission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:writePermission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:grantUriPermissions="false" />
+        <activity android:name="org.mobileharness.app.measurement.VisualCodecAbActivity"
+            android:exported="true" android:permission="android.permission.DUMP"
+            android:launchMode="singleTask" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize" />
+        <receiver android:name="org.mobileharness.app.measurement.VisualCodecAbStatusReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.VISUAL_CODEC_AB_STATUS" /></intent-filter>
+        </receiver>
+        <service android:name="org.mobileharness.app.measurement.VisualLoopbackService"
+            android:process=":visual_receiver" android:exported="true"
+            android:permission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT" />
+        <provider android:name="org.mobileharness.app.measurement.VisualLoopbackControlProvider"
+            android:authorities="org.mobileharness.app.measurement.visualhttps.control"
+            android:process=":visual_receiver" android:exported="true"
+            android:permission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:readPermission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:writePermission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:grantUriPermissions="false" />
+        <provider android:name="org.mobileharness.app.measurement.VisualMemoryInputProvider"
+            android:authorities="org.mobileharness.app.measurement.visualmemory.input"
+            android:exported="true"
+            android:permission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:readPermission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:writePermission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:grantUriPermissions="false" />
+        <activity android:name="org.mobileharness.app.measurement.VisualMemoryActivity"
+            android:exported="true" android:permission="android.permission.DUMP"
+            android:launchMode="singleTask" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize" />
+        <receiver android:name="org.mobileharness.app.measurement.VisualMemoryStatusReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.VISUAL_MEMORY_STATUS" /></intent-filter>
+        </receiver>
+        <provider android:name="org.mobileharness.app.measurement.RealCaptureAbInputProvider"
+            android:authorities="org.mobileharness.app.measurement.realab.input"
+            android:exported="true"
+            android:permission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:readPermission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:writePermission="org.mobileharness.app.measurement.permission.REAL_CAPTURE_INPUT"
+            android:grantUriPermissions="false" />
+        <activity android:name="org.mobileharness.app.measurement.RealCaptureAbActivity"
+            android:exported="true" android:permission="android.permission.DUMP"
+            android:launchMode="singleTask" android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize" />
+        <receiver android:name="org.mobileharness.app.measurement.RealCaptureAbStatusReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.REAL_CAPTURE_AB_STATUS" /></intent-filter>
+        </receiver>
+        <!-- Isolated shell probes; real captures enter only through authenticated RAM IPC. -->
+        <activity
+            android:name="org.mobileharness.app.MainActivity"
+            android:enabled="false" />
+        <service
+            android:name="org.mobileharness.app.platform.HarnessAccessibilityService"
+            android:enabled="false" />
+        <!-- Profiling eligibility is confined to this isolated, non-debuggable package. -->
+        <profileable android:shell="true" />
+        <receiver
+            android:name="org.mobileharness.app.measurement.MeasurementReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="org.mobileharness.app.measurement.RUN_SYNTHETIC" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name="org.mobileharness.app.measurement.ResourceProbeReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.RUN_RESOURCE_PROBE" /></intent-filter>
+        </receiver>
+        <receiver android:name="org.mobileharness.app.measurement.ControlProbeReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.RUN_CONTROL_PROBE" /></intent-filter>
+        </receiver>
+        <receiver android:name="org.mobileharness.app.measurement.EngineeringControlProbeReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.RUN_ENGINEERING_CONTROL" /></intent-filter>
+        </receiver>
+        <receiver android:name="org.mobileharness.app.measurement.PngTailProbeReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.RUN_PNG_TAIL_PROBE" /></intent-filter>
+        </receiver>
+        <receiver android:name="org.mobileharness.app.measurement.PngCancelProbeReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.RUN_PNG_CANCEL_PROBE" /></intent-filter>
+        </receiver>
+        <receiver android:name="org.mobileharness.app.measurement.PreparationCancelProbeReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.RUN_PREPARATION_CANCEL_PROBE" /></intent-filter>
+        </receiver>
+        <receiver android:name="org.mobileharness.app.measurement.PreparationCostProbeReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.RUN_PREPARATION_COST_PROBE" /></intent-filter>
+        </receiver>
+        <receiver android:name="org.mobileharness.app.measurement.PipelineAbProbeReceiver"
+            android:exported="true" android:permission="android.permission.DUMP">
+            <intent-filter><action android:name="org.mobileharness.app.measurement.RUN_PIPELINE_AB_PROBE" /></intent-filter>
+        </receiver>
+    </application>
+</manifest>

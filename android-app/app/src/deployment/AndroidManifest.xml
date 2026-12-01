@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Normal MainActivity and AccessibilityService remain enabled from main. -->
+    <application>
+        <activity android:name="org.mobileharness.app.measurement.DeploymentMeasurementActivity"
+            android:exported="false" android:excludeFromRecents="true" />
+    </application>
+</manifest>

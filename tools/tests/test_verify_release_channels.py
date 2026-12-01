@@ -139,7 +139,7 @@ class ReleaseChannelVerificationTests(unittest.TestCase):
 
     def test_existing_frozen_prompt_manifests_and_references_validate(self):
         assets, references = TOOL.verify_prompt_sources(Path(__file__).resolve().parents[2])
-        self.assertEqual(32, len(assets))
+        self.assertEqual(35, len(assets))
         self.assertEqual(59, references)
         self.assertIn("assets/prompts/v1.2.0/gui/system.txt", assets)
 

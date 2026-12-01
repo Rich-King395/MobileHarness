@@ -84,7 +84,7 @@ class CalculatorWorkflowVerification(context: Context) {
                 { name -> context.assets.open(PromptBundles.assetPath("1.1.0", name)).bufferedReader(Charsets.UTF_8).use { it.readText() } },
                 transport,
                 { name -> context.assets.open(PromptBundles.assetPath("1.2.0", name)).bufferedReader(Charsets.UTF_8).use { it.readText() } },
-                app.profiles::keyFor)
+                keyResolver = app.profiles::keyFor)
             previousObserver = service.diagnosticObserver
             service.diagnosticObserver = fidelity
             gateway = model
@@ -238,11 +238,11 @@ class CalculatorWorkflowVerification(context: Context) {
                 callUpdate(report, activeRole, activeIndex, diagnostic.safeFields())
             }
         }
-        override fun preflightGui(context: GuiContext) {
+        override suspend fun prepareGui(context: GuiContext) {
             transport.frame = context.frame
-            real.preflightGui(context)
+            real.prepareGui(context)
         }
-        override fun preflightPlanner(context: PlannerContext) = real.preflightPlanner(context)
+        override suspend fun preparePlanner(context: PlannerContext) = real.preparePlanner(context)
         override suspend fun gui(context: GuiContext): GuiReply {
             val index = ordinal.incrementAndGet()
             activeRole = "GUI"; activeIndex = index

@@ -443,8 +443,8 @@ class HarnessBudgetAcceptanceTest {
         val ignorePlannerCancellation = mutableSetOf<Int>()
         var guiPreflightFailure: RunFailure? = null
         var plannerPreflightFailure: RunFailure? = null
-        override fun preflightGui(context: GuiContext) { guiPreflightFailure?.let { guiPreflightFailure = null; throw it } }
-        override fun preflightPlanner(context: PlannerContext) { plannerPreflightFailure?.let { plannerPreflightFailure = null; throw it } }
+        override suspend fun prepareGui(context: GuiContext) { guiPreflightFailure?.let { guiPreflightFailure = null; throw it } }
+        override suspend fun preparePlanner(context: PlannerContext) { plannerPreflightFailure?.let { plannerPreflightFailure = null; throw it } }
         override suspend fun gui(context: GuiContext): GuiReply = GuiCall(context).also(guiCalls::add).reply.await()
         override suspend fun planner(context: PlannerContext): PlannerDecision {
             val index = plannerCalls.size

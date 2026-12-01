@@ -31,7 +31,14 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class DeviceVerification(context: Context) {
     private val context = context.applicationContext
-    internal suspend fun withFixture(block: suspend (Live) -> Unit) = live(block)
+    internal enum class FixtureSetupStage {
+        SERVICE_BIND, SERVICE_READY_CHECK, FIXTURE_LAUNCH, FIXTURE_SETTLE,
+        FIXTURE_ROOT, HOST_HIDDEN_CHECK, OVERLAY_READY_CHECK, READY,
+    }
+    internal suspend fun withFixture(
+        onSetupStage: ((FixtureSetupStage) -> Unit)? = null,
+        block: suspend (Live) -> Unit,
+    ) = live(onSetupStage, block)
     internal fun harnessCases(): List<Pair<String, suspend () -> Unit>> = planningDeviceCases() + controlDeviceCases()
     internal suspend fun runHarnessAcceptance(prefix: String = "", onCaseResult: (String, Boolean, String) -> Unit) {
         if (!RUNNING.compareAndSet(false, true)) {
@@ -232,13 +239,18 @@ class DeviceVerification(context: Context) {
         }
     }
 
-    private suspend fun live(block: suspend (Live) -> Unit) {
+    private suspend fun live(
+        onSetupStage: ((FixtureSetupStage) -> Unit)? = null,
+        block: suspend (Live) -> Unit,
+    ) {
         var real: HarnessAccessibilityService? = null
+        onSetupStage?.invoke(FixtureSetupStage.SERVICE_BIND)
         await("system-bound Harness accessibility service") {
             real = HarnessAccessibilityService.instance
             real?.connected == true
         }
         val service = checkNotNull(real)
+        onSetupStage?.invoke(FixtureSetupStage.SERVICE_READY_CHECK)
         val old = withContext(Dispatchers.Main.immediate) {
             val controls = checkNotNull(service.controls)
             check(controls.snapshot.value.state in setOf(RunState.IDLE, RunState.ENDED)) { "A real user session is active" }
@@ -254,6 +266,7 @@ class DeviceVerification(context: Context) {
         phone.coordinator = coordinator
         val fixture = Live(service, phone, gateway, audit, coordinator)
         try {
+            onSetupStage?.invoke(FixtureSetupStage.FIXTURE_LAUNCH)
             withContext(Dispatchers.Main.immediate) {
                 service.controls = coordinator
                 service.showState(coordinator.snapshot.value)
@@ -261,9 +274,13 @@ class DeviceVerification(context: Context) {
                     .setClassName(PACKAGE, "$PACKAGE.MainActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             }
+            onSetupStage?.invoke(FixtureSetupStage.FIXTURE_SETTLE)
             delay(650)
+            onSetupStage?.invoke(FixtureSetupStage.FIXTURE_ROOT)
             withContext(Dispatchers.Main.immediate) { phone.requireFixture() }
+            onSetupStage?.invoke(FixtureSetupStage.HOST_HIDDEN_CHECK)
             check(!HarnessAccessibilityService.sensitivePageVisible) { "Host configuration is still visible" }
+            onSetupStage?.invoke(FixtureSetupStage.OVERLAY_READY_CHECK)
             check(service.overlayStopAvailable) { "Overlay stop entry is unavailable" }
             scope.launch {
                 // Package identity only, and never even a root read during human ownership.
@@ -275,6 +292,7 @@ class DeviceVerification(context: Context) {
                     }
                 }
             }
+            onSetupStage?.invoke(FixtureSetupStage.READY)
             block(fixture)
         } finally {
             withContext(NonCancellable) {

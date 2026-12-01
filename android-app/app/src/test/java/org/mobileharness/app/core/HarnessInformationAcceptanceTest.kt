@@ -547,8 +547,8 @@ class HarnessInformationAcceptanceTest {
         val plannerJson = mutableListOf<JsonObject>()
         val ignoreGuiCancellation = mutableSetOf<Int>()
         val ignorePlannerCancellation = mutableSetOf<Int>()
-        override fun preflightGui(context: GuiContext) { guiJson.add(StrictJson.parse(assembler.gui(context).toString(Charsets.UTF_8)).asJsonObject) }
-        override fun preflightPlanner(context: PlannerContext) { plannerJson.add(StrictJson.parse(assembler.planner(context).toString(Charsets.UTF_8)).asJsonObject) }
+        override suspend fun prepareGui(context: GuiContext) { guiJson.add(StrictJson.parse(assembler.gui(context).toString(Charsets.UTF_8)).asJsonObject) }
+        override suspend fun preparePlanner(context: PlannerContext) { plannerJson.add(StrictJson.parse(assembler.planner(context).toString(Charsets.UTF_8)).asJsonObject) }
         override suspend fun gui(context: GuiContext): GuiReply {
             val index = guiCalls.size
             val call = GuiCall(context).also(guiCalls::add)
